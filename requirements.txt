@@ -1,0 +1,8 @@
+PySide6>=6.7,<7
+numpy>=1.26
+scipy>=1.12
+Pillow>=10
+matplotlib>=3.8
+soundfile>=0.12
+# Для работы с веб-камерой в ЛР64 (необязательно):
+# opencv-python>=4.8
