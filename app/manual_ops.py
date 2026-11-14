@@ -123,9 +123,8 @@ def calculate_spectrum(config,progress=lambda s:None,cancel=lambda:False):
     if n<1:raise ValueError('Размер блока должен быть положительным')
     x,y=int(config.get('x',0)),int(config.get('y',0))
     if not(0<=x<gray.shape[1] and 0<=y<gray.shape[0]):raise ValueError('Координата вне изображения')
-    blocks,shape=m.to_blocks(gray,n)
-    i,j=y//n,x//n
-    block=blocks[i,j]
+    if x+n>gray.shape[1] or y+n>gray.shape[0]:raise ValueError('Блок N×N выходит за границы изображения')
+    block=gray[y:y+n,x:x+n]
     coeff=m.transform_forward(block,kind)
     restored=m.transform_inverse(coeff,kind)
     mag=np.log1p(abs(coeff));mag=(mag/(mag.max() or 1.)*255).astype(np.uint8)
@@ -143,7 +142,7 @@ def calculate_spectrum(config,progress=lambda s:None,cancel=lambda:False):
     up=lambda a:np.repeat(np.repeat(m.as_u8(a),factor,0),factor,1)
     metrics={'преобразование':kind,'размер_блока':n,'x_пиксель':x,'y_пиксель':y,
              'максимальная_ошибка_обратного_преобразования':float(np.max(abs(block-restored)))}
-    progress(f'Спектр блока {i},{j}: {kind}; матрицы экспортированы в CSV')
+    progress(f'Спектр блока с координатами X={x}, Y={y}: {kind}; матрицы экспортированы в CSV')
     return _images_result(root,{'Исходное':img,'Выбранный блок':up(block),
                                 'Модуль спектра, log':up(mag),'Восстановленный блок':up(restored)},
                           metrics,'спектральный_анализ')

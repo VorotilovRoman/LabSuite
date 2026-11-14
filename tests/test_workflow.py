@@ -1,0 +1,203 @@
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+import numpy as np
+from PIL import Image
+
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+os.environ.setdefault('MPLCONFIGDIR','/tmp/labsuite-mpl')
+os.environ.setdefault('XDG_CONFIG_HOME','/tmp/labsuite-test-config')
+from PySide6.QtCore import QSettings,Qt
+from PySide6.QtWidgets import QApplication
+from app import ui,workflow,manual_ops
+
+
+class GuidedWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.widgets=[]
+        self.image=self.root/'image.bmp';self.second=self.root/'second.bmp'
+        self.array=np.random.default_rng(42).integers(0,256,(40,40,3),dtype=np.uint8)
+        Image.fromarray(self.array).save(self.image);Image.fromarray(255-self.array).save(self.second)
+
+    def tearDown(self):
+        for page in self.widgets:
+            c=page.controller
+            if c.worker and c.worker.isRunning():c.worker.stop();c.worker.wait(30000)
+            if getattr(c,'report_window',None):c.report_window.close()
+            page.close()
+
+    def page(self,lab):
+        cls={61:ui.Lab61Tab,64:ui.Lab64Tab,65:ui.Lab65Tab,'FFmpeg':ui.FFmpegTab,'Audacity':ui.AudacityTab,'ITU500':ui.ITU500Tab}[lab]
+        c=cls();c.settings=QSettings(str(self.root/(str(lab)+'.ini')),QSettings.Format.IniFormat)
+        page=workflow.LabWorkspace(c);page.output.setText(str(self.root/'output'))
+        c.report_config=lambda:{'student_name':'Тест','report_template':'','report_notes':{},'group_results':[]}
+        page.errors=[];c.error=lambda message:page.errors.append(message)
+        self.widgets.append(page);return page
+
+    def wait(self,page):
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            self.app.processEvents()
+            if not page.busy and page.controller.worker and not page.controller.worker.isRunning():break
+            time.sleep(.01)
+        self.assertFalse(page.busy)
+        self.assertEqual(page.errors,[])
+
+    def test_standard_quantisation_can_be_restored_without_running(self):
+        p=self.page(61);c=p.controller;p.select_operation('single')
+        c.qy[:]=100;p.fields['reset_q'].widget.click()
+        self.assertTrue(np.array_equal(c.qy,ui.m.QY_STANDARD))
+        self.assertIsNone(c.worker)
+
+    def test_switching_operation_hides_old_labels_immediately(self):
+        p=self.page(65)
+        old=p.input_form.labelForField(p.controller.image)
+        old_param=p.param_form.labelForField(p.controller.seed)
+        p.select_operation('filter')
+        self.assertTrue(old.isHidden());self.assertTrue(old_param.isHidden())
+        self.assertEqual(p.input_form.labelForField(p.controller.noisy_input).text(),'Файл, к которому применить фильтр *')
+        p.controller.show_data({'Вход':self.array})
+        self.assertEqual(p.controller.single_source.itemText(1),'Вход')
+        self.assertFalse(p.controller.single_source.model().item(2).isEnabled())
+
+    def test_full_source_does_not_use_hidden_old_prepared_files(self):
+        p=self.page(61);c=p.controller
+        c.source.set(self.image);c.nearest.set(self.second);c.bicubic.set(self.second)
+        cfg=p.configuration()
+        self.assertEqual(cfg['source'],str(self.image))
+        self.assertNotIn('nearest',cfg);self.assertNotIn('bicubic',cfg)
+        p.fields['input_mode'].widget.setCurrentIndex(1)
+        cfg=p.configuration();self.assertNotIn('source',cfg)
+        self.assertEqual(cfg['bicubic'],str(self.second))
+        p.select_operation('single');c.manual_image.set('')
+        self.assertFalse(p.run_button.isEnabled())
+        with self.assertRaisesRegex(ValueError,'Обрабатываемое'):p.configuration()
+
+    def test_filter_only_uses_explicit_file_and_relevant_parameters(self):
+        p=self.page(65);c=p.controller;p.select_operation('filter');c.image.set(self.image)
+        self.assertFalse(p.run_button.isEnabled())
+        c.noisy_input.set(self.second);c.filter.setCurrentText('Медианный')
+        cfg=p.configuration();self.assertEqual(cfg['input'],str(self.second))
+        self.assertNotIn('sigma',cfg);self.assertNotIn('threshold',cfg);self.assertNotIn('kernel',cfg)
+        self.assertFalse(p.active('sigma'));self.assertFalse(p.active('threshold'))
+        c.filter.setCurrentText('Гауссов');c.sigma.setValue(2.5)
+        self.assertEqual(p.configuration()['sigma'],2.5)
+        c.filter.setCurrentText('Адаптивный')
+        self.assertFalse(p.active('auto_noise_sigma'));self.assertTrue(p.active('sigma_noise'))
+        p.fields['reference_optional'].widget.set(self.image)
+        self.assertTrue(p.active('auto_noise_sigma'));self.assertFalse(p.active('sigma_noise'))
+
+    def test_enum_labels_are_readable_but_send_backend_values(self):
+        p=self.page(65);c=p.controller;p.select_operation('noise');c.image.set(self.image)
+        self.assertEqual(p.value('noise'),'gaussian')
+        self.assertIn('Гауссов',c.noise.currentText())
+        self.assertEqual(p.configuration()['noise_type'],'gaussian')
+        c.noise.setCurrentIndex(2)
+        self.assertEqual(p.configuration()['noise_type'],'none')
+        self.assertFalse(p.active('noise_val'));self.assertFalse(p.active('seed'))
+
+    def test_single_transform_excludes_quantisation_in_lossless_mode(self):
+        p=self.page(64);c=p.controller;p.select_operation('single');c.image.set(self.image)
+        c.transform.setCurrentText('Адамар')
+        self.assertEqual([c.block.itemText(i) for i in range(c.block.count())],['4'])
+        c.lossless.setChecked(True);cfg=p.configuration()
+        self.assertNotIn('quant',cfg);self.assertNotIn('scale',cfg)
+        c.use_mask.setChecked(True);c.mask[0,0]=0
+        self.assertEqual(p.configuration()['mask'][0,0],0)
+        p.select_operation('crop');p.fields['crop_side'].widget.setValue(10)
+        self.assertEqual(p.configuration()['width'],10)
+
+    def test_itu_ready_image_hides_unused_distortion_controls(self):
+        p=self.page('ITU500');c=p.controller;c.reference.set(self.image)
+        self.assertTrue(p.active('radius'));self.assertFalse(p.active('quality'))
+        c.tested.set(self.second);cfg=p.configuration()
+        self.assertNotIn('radius',cfg);self.assertNotIn('distortion',cfg)
+        self.assertFalse(p.active('distortion'))
+        p.select_operation('present');c.observer.setText('Н1')
+        self.assertEqual(p.configuration()['observer'],'Н1')
+        p.select_operation('manual_vote');self.assertFalse(p.run_button.isEnabled())
+        p.fields['confirmed'].widget.setChecked(True)
+        self.assertTrue(p.run_button.isEnabled())
+
+    def test_video_single_uses_selected_codec_not_hidden_checkboxes(self):
+        p=self.page('FFmpeg');c=p.controller;p.select_operation('single');c.video.set(self.image)
+        for check in c.codec_checks.values():check.setChecked(False)
+        c.codec.setCurrentText('H.264');cfg=p.configuration()
+        self.assertEqual(cfg['codecs'],['H.264']);self.assertEqual(cfg['codec'],'H.264')
+        self.assertNotIn('multipliers',cfg)
+        p.select_operation('check');self.assertEqual(set(p.configuration()),{'ffmpeg','ffprobe','output'})
+
+    def test_audio_full_requires_both_sources_and_resample_ignores_codec(self):
+        p=self.page('Audacity');c=p.controller
+        self.assertFalse(p.run_button.isEnabled())
+        p.select_operation('resample');c.music.set('');c.use_noise.setChecked(True)
+        self.assertTrue(p.run_button.isEnabled())
+        cfg=p.configuration();self.assertEqual(cfg['mode'],'resample');self.assertNotIn('codec',cfg)
+        c.use_noise.setChecked(False);self.assertFalse(p.run_button.isEnabled())
+
+    def test_coordinate_selection_uses_exact_requested_pixels(self):
+        result=manual_ops.calculate_spectrum({'input':str(self.image),'block':4,'x':1,'y':2,'output':str(self.root/'spectrum')})
+        from app.external_ops import read_csv
+        rows=read_csv(Path(result['folder'])/'блок_пространственные_отсчеты.csv')
+        gray=ui.m.luminance(self.array)
+        self.assertAlmostEqual(float(rows[0]['j=0']),gray[2,1],places=4)
+        self.assertNotAlmostEqual(float(rows[0]['j=0']),gray[0,0],places=3)
+
+    def test_parameter_change_changes_real_computation_and_keeps_input(self):
+        p=self.page(61);c=p.controller;p.select_operation('single');c.manual_image.set(self.image)
+        c.scale_y.setValue(.1);c.scale_c.setValue(.1);p.execute();self.assertTrue(p.busy)
+        self.assertFalse(p.form_panel.isEnabled());self.wait(p)
+        first=p.last_result['metrics']['mse']
+        self.assertEqual(c.manual_image.path(),str(self.image))
+        self.assertTrue(p.result_status.text().startswith('Готово'))
+        c.scale_y.setValue(20);c.scale_c.setValue(20)
+        self.assertIn('Настройки изменены',p.result_status.text())
+        p.execute();self.wait(p)
+        self.assertGreater(p.last_result['metrics']['mse'],first)
+        self.assertTrue(p.report_button.isEnabled());self.assertGreater(p.files.topLevelItemCount(),0)
+
+    def test_full_run_shows_files_and_report_then_explicitly_reuses_output(self):
+        p=self.page(61);c=p.controller;c.source.set(self.image);p.execute();self.wait(p)
+        self.assertIsNotNone(p.last_result);self.assertTrue(c.report_window.isVisible())
+        self.assertGreater(p.files.topLevelItemCount(),10)
+        self.assertTrue(Path(p.last_result['bicubic']).is_file())
+        self.assertEqual(Path(p.last_result['bicubic']).parent.name,'исходные')
+        self.assertEqual(p.result_status.text().split('.')[0],'Готово')
+        self.assertTrue(Path(p.last_result['report']).with_suffix('.html').is_file())
+        p.select_operation('single');self.assertFalse(p.use_file.isEnabled())
+        chosen=next(p.files.topLevelItem(i) for i in range(p.files.topLevelItemCount()) if p.files.topLevelItem(i).text(0).endswith('.bmp'))
+        p.files.setCurrentItem(chosen);self.assertTrue(p.use_file.isEnabled())
+        path=chosen.data(0,Qt.ItemDataRole.UserRole);p.use_selected_file()
+        self.assertEqual(c.manual_image.path(),path)
+        self.assertEqual(p.configuration()['image'],path)
+
+    def test_cross_lab_transfer_is_explicit_and_does_not_start_computation(self):
+        from unittest.mock import patch
+        window=ui.MainWindow()
+        try:
+            source=window.workspaces[0];target=window.workspaces[1];target.select_operation('full')
+            def select(parent,title,prompt,items,index,editable):
+                return next(label for label in items if '64' in label and 'Основное' in label),True
+            with patch.object(ui.QInputDialog,'getItem',side_effect=select):
+                window.transfer_result(source,str(self.image))
+            self.assertEqual(window.tabs.currentIndex(),1)
+            self.assertEqual(target.controller.image.path(),str(self.image))
+            self.assertIsNone(target.controller.worker)
+        finally:window.close()
+
+    def test_workflow_state_restores_semantic_enum_values(self):
+        p=self.page(65);p.select_operation('noise');p.controller.image.set(self.image)
+        p.controller.noise.setCurrentIndex(1);p.save_state()
+        c=ui.Lab65Tab();c.settings=p.controller.settings
+        restored=workflow.LabWorkspace(c);self.widgets.append(restored);restored.errors=[]
+        self.assertEqual(restored.operation.key,'noise');self.assertEqual(restored.value('noise'),'impulse')
+        self.assertEqual(restored.value('image'),str(self.image))
+
+
+if __name__=='__main__':unittest.main()

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
  QSplitter,QScrollArea,QGraphicsView,QGraphicsScene,QGraphicsPixmapItem,QPushButton,
  QLabel,QLineEdit,QComboBox,QDoubleSpinBox,QSpinBox,QCheckBox,QTableWidget,QTableWidgetItem,
  QHeaderView,QDialog,QDialogButtonBox,QFileDialog,QMessageBox,QTextEdit,QProgressBar,
- QTabWidget,QFormLayout,QPlainTextEdit,QAbstractItemView,QSizePolicy,QFrame,QStackedWidget
+ QTabWidget,QFormLayout,QPlainTextEdit,QAbstractItemView,QSizePolicy,QFrame,QStackedWidget,QInputDialog
 )
 from . import reporting
 from .report_viewer import ReportDialog
@@ -29,7 +29,7 @@ class FilePicker(QWidget):
         self.filter_string=filter_string or 'Изображения (*.bmp *.png *.jpg *.jpeg *.tif *.tiff);;Все файлы (*)'
         self.input=QLineEdit();self.input.setPlaceholderText('Путь к файлу…')
         self.browse=QPushButton('…');self.browse.setFixedWidth(35)
-        self.browse.setToolTip('Выбрать изображение')
+        self.browse.setToolTip('Выбрать файл')
         row=QHBoxLayout(self);row.setContentsMargins(0,0,0,0)
         row.addWidget(self.label);row.addWidget(self.input,1);row.addWidget(self.browse)
         self.browse.clicked.connect(self._browse);self.input.textChanged.connect(self.changed.emit)
@@ -245,6 +245,9 @@ class RatingEditor(QDialog):
 
 
 class BaseLab(QWidget):
+    result_ready=Signal(dict)
+    busy_changed=Signal(bool)
+    operation_failed=Signal(str)
     def __init__(self,lab,title):
         super().__init__()
         self.lab=lab;self.title=title;self.worker=None;self.settings=QSettings('StudyTools','LabSuite_61_64_65')
@@ -260,7 +263,7 @@ class BaseLab(QWidget):
         right=QSplitter(Qt.Orientation.Vertical);split.addWidget(right)
         # Four independent views. The user explicitly chooses 4-up or 1-up mode;
         # processing never changes the selected display mode automatically.
-        preview_container=QWidget()
+        preview_container=QWidget();self.preview_panel=preview_container
         preview_layout=QVBoxLayout(preview_container)
         preview_layout.setContentsMargins(0,0,0,0)
         controls=QHBoxLayout()
@@ -342,17 +345,23 @@ class BaseLab(QWidget):
                 setattr(self,attr,dlg.get());self.log_msg(f'Отредактирована матрица «{label}»')
         button.clicked.connect(edit)
     def show_data(self,data,comparison=None):
-        items=list(data.items())[:4]
+        items=[(name,arr) for name,arr in data.items() if arr is not None][:4]
         self._latest_images=[None]*4
         for k in range(4):
             if k<len(items):
+                self.single_source.model().item(k+1).setEnabled(True)
                 name,arr=items[k]
                 if arr is not None:
                     self._latest_images[k]=(str(name),m.as_u8(arr))
                     self.view_labels[k].setText(str(name));self.views[k].show_array(arr)
+                    self.single_source.setItemText(k+1,str(name))
             else:
+                self.single_source.model().item(k+1).setEnabled(False)
+                self.single_source.setItemText(k+1,'Нет изображения '+str(k+1))
                 self.view_labels[k].setText(f'Окно {k+1} — результат отсутствует')
                 self.views[k]._scene.clear();self.views[k]._item=None
+        selected=self.single_source.currentIndex()
+        if selected>len(items):self.single_source.setCurrentIndex(0)
         if comparison is not None:self._comparison=m.as_u8(comparison)
         else:self._comparison=None
         self._refresh_single()
@@ -400,9 +409,11 @@ class BaseLab(QWidget):
         self.worker.finished.connect(self._finish)
         self.progressbar.setRange(0,0);self.stop_button.setEnabled(True)
         self.log_msg(f'Запуск {fn.__module__}.{fn.__name__}')
+        self.busy_changed.emit(True)
         self.worker.start()
     def _finish(self):
         self.progressbar.setRange(0,1);self.progressbar.setValue(1);self.stop_button.setEnabled(False)
+        self.busy_changed.emit(False)
     def done(self,result):
         self.last_folder=Path(result['folder']) if result.get('folder') else None
         self.last_report=result.get('report')
@@ -422,17 +433,20 @@ class BaseLab(QWidget):
             self.show_data({'Сводная иллюстрация':comparison},comparison=comparison)
         if result.get('video'):
             self.last_video=result['video']
-        for key,widget_name in (('generated_noisy','noisy_input'),
-            ('generated_audio','manual_audio'),('generated_video','result_video'),
-            ('generated_reference','ref_video'),('generated_image','manual_image')):
-            if result.get(key) and hasattr(self,widget_name):
-                getattr(self,widget_name).set(result[key])
-        if result.get('nearest') and hasattr(self,'nearest'):self.nearest.set(result['nearest'])
-        if result.get('bicubic') and hasattr(self,'bicubic'):self.bicubic.set(result['bicubic'])
+        if not getattr(self,'guided',False):
+            for key,widget_name in (('generated_noisy','noisy_input'),
+                ('generated_audio','manual_audio'),('generated_video','result_video'),
+                ('generated_reference','ref_video'),('generated_image','manual_image')):
+                if result.get(key) and hasattr(self,widget_name):
+                    getattr(self,widget_name).set(result[key])
+            if result.get('nearest') and hasattr(self,'nearest'):self.nearest.set(result['nearest'])
+            if result.get('bicubic') and hasattr(self,'bicubic'):self.bicubic.set(result['bicubic'])
         self.log_msg('Файлы сохранены. Откройте «Предпросмотр отчёта / выводы».')
+        self.result_ready.emit(result)
         if self.last_report and result.get('operation','').endswith('.run_all'):
             self.report_dialog()
     def error(self,msg):
+        self.operation_failed.emit(msg)
         self.log_msg('ОШИБКА: '+msg)
         QMessageBox.critical(self,'Ошибка выполнения',msg[:2500])
     def cancel(self):
@@ -496,7 +510,7 @@ class BaseLab(QWidget):
         for key,w in getattr(self,'_persist',{}).items():
             if isinstance(w,FilePicker):val=w.path()
             elif isinstance(w,QLineEdit):val=w.text()
-            elif isinstance(w,QComboBox):val=w.currentText()
+            elif isinstance(w,QComboBox):val=w.currentData() if w.currentData() is not None else w.currentText()
             elif isinstance(w,QCheckBox):val='true' if w.isChecked() else 'false'
             else:val=w.value()
             self.settings.setValue(f'lab{self.lab}/{key}',val)
@@ -1327,15 +1341,20 @@ class MainWindow(QMainWindow):
         self.resize(1530,900);self.setMinimumSize(1080,680)
         self.tabs=QTabWidget()
         self.labs=[Lab61Tab(),Lab64Tab(),Lab65Tab(),FFmpegTab(),AudacityTab(),ITU500Tab()]
-        for name,lab in zip(('ЛР №61','ЛР №64','ЛР №65','FFmpeg','Audacity','ITU BT.500'),self.labs):
-            self.tabs.addTab(lab,name)
+        from .workflow import LabWorkspace
+        self.workspaces=[LabWorkspace(lab) for lab in self.labs]
+        for name,page in zip(('ЛР 61 · JPEG','ЛР 64 · Преобразования','ЛР 65 · Фильтры','FFmpeg · Видео','Звук','ITU · Оценка зрителей'),self.workspaces):
+            self.tabs.addTab(page,name)
+            page.transfer_requested.connect(lambda path,source=page:self.transfer_result(source,path))
         panel=QWidget();column=QVBoxLayout(panel)
-        profile=QFormLayout();column.addLayout(profile)
+        profile=QHBoxLayout();column.addLayout(profile)
         settings=QSettings('StudyTools','LabSuite_61_64_65')
         for key,label in [('student_name','ФИО студента'),('student_group','Группа'),('brigade','Бригада')]:
             edit=QLineEdit(str(settings.value('report/'+key,'')))
+            edit.setToolTip('Используется при следующем формировании или обновлении отчёта; на вычисления не влияет.')
+            edit.setPlaceholderText({'student_name':'ФИО для титульного листа','student_group':'Номер группы','brigade':'Необязательно'}[key])
             edit.textChanged.connect(lambda value,k=key:settings.setValue('report/'+k,value))
-            profile.addRow(label,edit)
+            profile.addWidget(QLabel(label));profile.addWidget(edit,2 if key=='student_name' else 1)
         self.template_picker=FilePicker('Шаблон оформления MD (не готовый отчёт)',filter_string='Markdown (*.md);;Все файлы (*)')
         def load_template(index):
             lab=self.labs[index].lab
@@ -1362,13 +1381,45 @@ class MainWindow(QMainWindow):
         self.template_picker.changed.connect(save_template)
         self.tabs.currentChanged.connect(load_template)
         load_template(self.tabs.currentIndex())
-        column.addWidget(self.template_picker);column.addWidget(self.tabs,1)
+        template_box=QGroupBox('Оформление отчёта — необязательно');template_box.setCheckable(True);template_box.setChecked(False)
+        template_layout=QVBoxLayout(template_box);template_layout.addWidget(self.template_picker)
+        self.template_picker.hide();template_box.toggled.connect(self.template_picker.setVisible)
+        column.addWidget(template_box);column.addWidget(self.tabs,1)
         self.setCentralWidget(panel)
-        self.statusBar().showMessage('Светлая тема. Средняя кнопка мыши — сброс масштаба; ручное переключение 4/1 окна.')
+        self.statusBar().showMessage('Выберите работу и операцию, заполните её поля и нажмите «Запустить». Все файлы сохраняются автоматически.')
+        self.setStyleSheet('''QLabel#workflowHeading { font-size: 19px; font-weight: 600; }
+            QLabel#operationDescription { color: #475569; padding: 4px 0; }
+            QPushButton#primaryRun { background: #245bb2; color: white; border-radius: 5px; padding: 8px; font-weight: 600; }
+            QPushButton#primaryRun:disabled { background: #dce3ed; color: #6b7280; }
+            QGroupBox { font-weight: 500; margin-top: 9px; padding-top: 12px; }
+            QGroupBox::title { subcontrol-origin: margin; left: 8px; }
+            QLabel#validationMessage { color: #43516b; }''')
+    def transfer_result(self,source,path):
+        import re
+        options=[]
+        for index,page in enumerate(self.workspaces):
+            if page is source or page.busy:continue
+            operation=page.operation
+            candidates=[key for key in operation.inputs if page.fields[key].file and page.active(key)]
+            if not candidates:continue
+            for key in candidates:
+                extensions=re.findall(r'\*\.([a-zA-Z0-9]+)',page.fields[key].widget.filter_string)
+                if extensions and Path(path).suffix.lower().lstrip('.') not in extensions:continue
+                label=self.tabs.tabText(index)+' → '+page.fields[key].label
+                options.append((label,index,key))
+        if not options:
+            QMessageBox.information(self,'Передача результата','В других работах сейчас нет подходящих входных полей. Выберите в нужной работе операцию с файлом, затем повторите передачу.');return
+        label,ok=QInputDialog.getItem(self,'Передать файл','Какое поле другой работы заполнить?',[option[0] for option in options],0,False)
+        if ok:
+            _,index,key=next(option for option in options if option[0]==label)
+            page=self.workspaces[index];page.fields[key].widget.set(path);self.tabs.setCurrentIndex(index)
+            page.validation.setText('Файл подставлен. '+page.validation.text())
+
     def closeEvent(self,event):
         if any(l.worker is not None and l.worker.isRunning() for l in self.labs):
             QMessageBox.warning(self,'Идет расчёт','Остановите запущенные операции перед закрытием приложения.')
             event.ignore();return
+        for page in self.workspaces:page.save_state()
         for l in self.labs:l.save_state()
         super().closeEvent(event)
 

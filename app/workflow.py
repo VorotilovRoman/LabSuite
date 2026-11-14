@@ -1,0 +1,348 @@
+"""An operation has explicit inputs, relevant settings and one execution button."""
+from __future__ import annotations
+from dataclasses import dataclass
+from pathlib import Path
+import csv
+import re
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
+    QComboBox,QPushButton,QGroupBox,QScrollArea,QSplitter,QTabWidget,QLineEdit,
+    QFileDialog,QTreeWidget,QTreeWidgetItem,QCheckBox,QAbstractItemView,QInputDialog)
+from . import external_ops as io, lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500,manual_ops
+from . import workflow_actions as actions
+
+
+@dataclass
+class Field:
+    widget: QWidget
+    label: str
+    required: bool=False
+    when: object=None
+    file: bool=False
+
+
+@dataclass
+class Operation:
+    key: str
+    title: str
+    description: str
+    inputs: tuple
+    parameters: tuple
+    function: object
+    build: object
+    output: str
+    validate: object=None
+
+
+def numbers(value, cast=float):
+    items=[cast(v.strip().replace(',','.')) for v in value.split(';') if v.strip()]
+    if not items or any(v<=0 for v in items):raise ValueError('Укажите положительные числа через «;»')
+    return items
+
+
+class LabWorkspace(QWidget):
+    transfer_requested=Signal(str)
+    def __init__(self, controller):
+        super().__init__()
+        self.controller=controller;controller.guided=True;controller.setParent(self);controller.hide()
+        self.fields={};self.operations=[];self._rows=[];self.busy=False;self._building=False
+        self.last_result=None
+        self.setup_operations()
+        layout=QVBoxLayout(self);layout.setContentsMargins(14,12,14,12)
+        heading=QLabel(controller.title);heading.setObjectName('workflowHeading');layout.addWidget(heading)
+        choose=QHBoxLayout();choose.addWidget(QLabel('Что сделать?'))
+        self.operation_select=QComboBox();self.operation_select.setObjectName('operationSelect')
+        for op in self.operations:self.operation_select.addItem(op.title,op.key)
+        choose.addWidget(self.operation_select,1);layout.addLayout(choose)
+        self.description=QLabel();self.description.setWordWrap(True);self.description.setObjectName('operationDescription');layout.addWidget(self.description)
+        split=QSplitter(Qt.Orientation.Horizontal);layout.addWidget(split,1)
+        controls=QWidget();column=QVBoxLayout(controls);column.setContentsMargins(0,0,8,0)
+        self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);column.addWidget(self.scroll,1)
+        self.form_panel=QWidget();self.form_layout=QVBoxLayout(self.form_panel);self.form_layout.setContentsMargins(4,4,4,4)
+        self.input_box=QGroupBox('1. Исходные файлы');self.input_form=QFormLayout(self.input_box)
+        self.param_box=QGroupBox('2. Параметры выбранной операции');self.param_form=QFormLayout(self.param_box)
+        for form in (self.input_form,self.param_form):
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.form_layout.addWidget(self.input_box);self.form_layout.addWidget(self.param_box)
+        self.expected=QLabel();self.expected.setWordWrap(True);self.form_layout.addWidget(self.expected)
+        out_box=QGroupBox('3. Куда сохранить');out_layout=QVBoxLayout(out_box)
+        row=QHBoxLayout();out_layout.addLayout(row)
+        self.output=QLineEdit(str(controller.settings.value(f'workflow/output/{controller.lab}',io.result_dir(controller.lab))))
+        row.addWidget(self.output,1);browse=QPushButton('Папка…');browse.clicked.connect(self.choose_output);row.addWidget(browse)
+        out_hint=QLabel('Каждый расчёт сохраняется отдельно. Для ITU журнал голосов общий.');out_hint.setWordWrap(True);out_layout.addWidget(out_hint)
+        self.form_layout.addWidget(out_box);self.form_layout.addStretch(1);self.scroll.setWidget(self.form_panel)
+        self.target=QLabel();self.target.setWordWrap(True);column.addWidget(self.target)
+        self.validation=QLabel();self.validation.setWordWrap(True);self.validation.setObjectName('validationMessage');column.addWidget(self.validation)
+        row=QHBoxLayout();column.addLayout(row)
+        self.run_button=QPushButton('Запустить');self.run_button.setObjectName('primaryRun');self.run_button.setMinimumHeight(42)
+        self.run_button.clicked.connect(self.execute);row.addWidget(self.run_button,1)
+        self.stop_button=QPushButton('Остановить');self.stop_button.setEnabled(False);self.stop_button.clicked.connect(controller.cancel);row.addWidget(self.stop_button)
+        column.addWidget(controller.progressbar)
+        split.addWidget(controls)
+        right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(8,0,0,0)
+        self.result_status=QLabel('Запусков ещё нет. Выберите исходные файлы и нажмите «Запустить».')
+        self.result_status.setWordWrap(True);right_layout.addWidget(self.result_status)
+        self.result_tabs=QTabWidget();right_layout.addWidget(self.result_tabs,1)
+        self.result_tabs.addTab(controller.preview_panel,'Результат')
+        from .ui import ImageView
+        input_page=QWidget();input_layout=QVBoxLayout(input_page)
+        self.input_description=QLabel('Выберите исходный файл. Его содержимое появится здесь до запуска.');self.input_description.setWordWrap(True)
+        input_layout.addWidget(self.input_description);self.input_preview=ImageView();input_layout.addWidget(self.input_preview,1)
+        self.result_tabs.addTab(input_page,'Исходный файл')
+        files_page=QWidget();fl=QVBoxLayout(files_page)
+        self.files=QTreeWidget();self.files.setHeaderLabels(['Полученный файл','Тип']);self.files.setColumnWidth(0,300)
+        self.files.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.files.itemDoubleClicked.connect(self.open_file);self.files.itemSelectionChanged.connect(self.update_file_action);fl.addWidget(self.files)
+        self.use_file=QPushButton('Использовать выбранный файл как вход текущей операции')
+        self.use_file.clicked.connect(self.use_selected_file);fl.addWidget(self.use_file)
+        self.transfer_file=QPushButton('Передать выбранный файл в другую работу…');self.transfer_file.setEnabled(False)
+        self.transfer_file.clicked.connect(self.transfer_selected_file);fl.addWidget(self.transfer_file)
+        self.result_tabs.addTab(files_page,'Файлы результата')
+        self.result_tabs.addTab(controller.log,'Ход выполнения')
+        row=QHBoxLayout();right_layout.addLayout(row)
+        self.report_button=QPushButton('Открыть отчёт');self.report_button.clicked.connect(controller.report_dialog);row.addWidget(self.report_button)
+        self.folder_button=QPushButton('Папка результата');self.folder_button.clicked.connect(controller.open_folder);row.addWidget(self.folder_button)
+        self.rating_button=QPushButton('Внести оценки');self.rating_button.clicked.connect(self.edit_ratings);row.addWidget(self.rating_button)
+        self.existing_button=QPushButton('Открыть ранее сохранённый отчёт…');self.existing_button.clicked.connect(controller.report_dialog);right_layout.addWidget(self.existing_button)
+        for button in (self.report_button,self.folder_button,self.rating_button):button.setEnabled(False)
+        split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([430,850])
+        controller.view_mode.setCurrentIndex(int(controller.settings.value(f'workflow/view/{controller.lab}',1)))
+        controller.view_mode.setEnabled(False);controller.single_source.setEnabled(False)
+        self.operation_select.currentIndexChanged.connect(self.rebuild)
+        self.output.textChanged.connect(self.changed)
+        controller.result_ready.connect(self.completed);controller.busy_changed.connect(self.set_busy)
+        controller.operation_failed.connect(self.failed)
+        for field in self.fields.values():
+            widget=field.widget
+            signal=next((getattr(widget,name) for name in ('changed','currentIndexChanged','valueChanged','toggled','textChanged') if hasattr(widget,name)),None)
+            if signal is not None:signal.connect(self.changed)
+        self._building=True;self.restore_controls();self._building=False
+        self.rebuild()
+
+    def save_state(self):
+        prefix=f'workflow/{self.controller.lab}/'
+        self.controller.settings.setValue(prefix+'operation',self.operation.key)
+        self.controller.settings.setValue(f'workflow/view/{self.controller.lab}',self.controller.view_mode.currentIndex())
+        for key,field in self.fields.items():
+            if isinstance(field.widget,QPushButton):continue
+            self.controller.settings.setValue(prefix+'fields/'+key,self.value(key))
+
+    def restore_controls(self):
+        prefix=f'workflow/{self.controller.lab}/'
+        for key,field in self.fields.items():
+            value=self.controller.settings.value(prefix+'fields/'+key,None)
+            if value is None or isinstance(field.widget,QPushButton):continue
+            widget=field.widget
+            try:
+                if field.file:widget.set(value)
+                elif isinstance(widget,QComboBox):
+                    index=widget.findData(value)
+                    if index<0:index=widget.findText(str(value))
+                    if index>=0:widget.setCurrentIndex(index)
+                elif isinstance(widget,QCheckBox):widget.setChecked(str(value).lower()=='true')
+                elif hasattr(widget,'setValue'):widget.setValue(float(value) if widget.metaObject().className()=='QDoubleSpinBox' else int(float(value)))
+                elif isinstance(widget,QLineEdit):widget.setText(str(value))
+            except (ValueError,TypeError):pass
+        key=str(self.controller.settings.value(prefix+'operation','full'))
+        index=next((i for i,op in enumerate(self.operations) if op.key==key),0)
+        self.operation_select.blockSignals(True);self.operation_select.setCurrentIndex(index);self.operation_select.blockSignals(False)
+
+    @property
+    def operation(self):return self.operations[self.operation_select.currentIndex()]
+
+    def field(self,key,label=None,required=False,when=None,widget=None):
+        widget=widget or getattr(self.controller,key)
+        is_file=hasattr(widget,'path')
+        if isinstance(widget,QCheckBox):widget.setToolTip(widget.text());widget.setText('Да')
+        if is_file:widget.label.hide();widget.input.setPlaceholderText('Выберите конкретный файл для этой операции')
+        self.fields[key]=Field(widget,label or key,required,when,is_file)
+        return key
+
+    def add(self,key,title,description,inputs,parameters,function,build,output,validate=None):
+        self.operations.append(Operation(key,title,description,tuple(inputs),tuple(parameters),function,build,output,validate))
+
+    def value(self,key):
+        w=self.fields[key].widget
+        if hasattr(w,'path'):return w.path()
+        if isinstance(w,QComboBox):return w.currentData() if w.currentData() is not None else w.currentText()
+        if isinstance(w,QCheckBox):return w.isChecked()
+        if hasattr(w,'value'):return w.value()
+        return w.text().strip()
+
+    def active(self,key):
+        predicate=self.fields[key].when
+        return predicate is None or predicate()
+
+    def select_operation(self,key):
+        index=next(i for i,op in enumerate(self.operations) if op.key==key);self.operation_select.setCurrentIndex(index)
+
+    def rebuild(self,*_):
+        self._building=True
+        for form in (self.input_form,self.param_form):
+            while form.rowCount():
+                row=form.takeRow(0)
+                if row.labelItem and row.labelItem.widget():
+                    row.labelItem.widget().hide();row.labelItem.widget().deleteLater()
+                if row.fieldItem and row.fieldItem.widget():
+                    row.fieldItem.widget().hide();row.fieldItem.widget().setParent(self.controller)
+        self.description.setText(self.operation.description)
+        self.expected.setText('Вы получите: '+self.operation.output)
+        for keys,form in ((self.operation.inputs,self.input_form),(self.operation.parameters,self.param_form)):
+            for key in keys:
+                field=self.fields[key];widget=field.widget
+                form.addRow(field.label+(' *' if field.required else ''),widget)
+                widget.show()
+        self.param_box.setVisible(bool(self.operation.parameters));self.input_box.setVisible(bool(self.operation.inputs))
+        self._building=False;self.changed()
+
+    def configuration(self):
+        for key in self.operation.inputs:
+            field=self.fields[key]
+            if not self.active(key):continue
+            value=self.value(key)
+            if field.required and not value:raise ValueError('Выберите: '+field.label)
+            if field.file and value and not Path(value).is_file():raise ValueError('Файл не найден: '+str(value))
+        if not self.output.text().strip():raise ValueError('Выберите папку сохранения')
+        config=self.operation.build()
+        config['output']=self.output.text().strip()
+        if self.operation.validate:self.operation.validate(config)
+        return config
+
+    def changed(self,*_,mark_stale=True):
+        if self._building:return
+        for form,keys in ((self.input_form,self.operation.inputs),(self.param_form,self.operation.parameters)):
+            for index,key in enumerate(keys):form.setRowVisible(index,self.active(key))
+        inputs=[str(self.value(key)) for key in self.operation.inputs if self.active(key) and self.fields[key].file and self.value(key)]
+        self.target.setText(('Применяется к:\n'+'\n'.join(inputs) if inputs else 'Вход: '+('задаётся параметрами операции' if not self.operation.inputs else 'файлы пока не выбраны'))+'\nСохранение: '+self.output.text())
+        try:
+            self.configuration();message='Готово к запуску. Изменения применяются после нажатия «Запустить».';valid=True
+        except (ValueError,TypeError,KeyError) as exc:message=str(exc);valid=False
+        self.validation.setText(message);self.run_button.setEnabled(valid and not self.busy)
+        self.run_button.setText('Выполняется…' if self.busy else ('Запустить полную работу' if self.operation.key=='full' else 'Запустить операцию'))
+        self.run_button.setToolTip(self.operation.title)
+        self.update_file_action()
+        if self.last_result and mark_stale:self.result_status.setText('Настройки изменены. Ниже показан предыдущий результат; для новых данных нажмите «Запустить».')
+        if inputs and not self.busy:
+            p=Path(inputs[0])
+            stamp=(str(p),p.stat().st_mtime_ns if p.is_file() else None)
+            if stamp==getattr(self,'_source_stamp',None):return
+            self._source_stamp=stamp
+            if p.is_file() and p.suffix.lower() in ('.png','.bmp','.jpg','.jpeg','.tif','.tiff'):
+                try:
+                    image=io.read_image(p);self.input_preview.show_array(image)
+                    self.input_description.setText(f'{p.name} · {image.shape[1]}×{image.shape[0]} px\n{p}')
+                except (OSError,ValueError) as exc:self.input_description.setText(str(exc))
+            else:
+                self.input_preview._scene.clear();self.input_preview._item=None
+                self.input_description.setText(str(p)+'\n'+(f'Размер: {p.stat().st_size:,} байт. Файл будет обработан после запуска.' if p.is_file() else 'Файл не найден.'))
+            if not self.last_result:self.result_tabs.setCurrentIndex(1)
+        elif not inputs:
+            self._source_stamp=None;self.input_preview._scene.clear();self.input_preview._item=None
+            self.input_description.setText('Выберите файл для этой операции.' if self.operation.inputs else 'Для этой операции входной файл не требуется.')
+
+    def execute(self):
+        if self.busy:return
+        try:
+            cfg=self.configuration()
+            self.controller.settings.setValue(f'workflow/output/{self.controller.lab}',cfg['output'])
+            if self.operation.function=='dsis':self.present(cfg);return
+            self.controller.start(self.operation.function,cfg)
+        except Exception as exc:self.validation.setText(str(exc));self.run_button.setEnabled(False)
+
+    def set_busy(self,busy):
+        self.busy=busy;self.operation_select.setEnabled(not busy);self.form_panel.setEnabled(not busy)
+        self.stop_button.setEnabled(busy);self.run_button.setEnabled(False if busy else self.run_button.isEnabled())
+        if busy:
+            self.result_status.setText('Выполняется: '+self.operation.title+'. Результаты появятся здесь после завершения.')
+            self.run_button.setText('Выполняется…')
+        else:self.changed(mark_stale=False)
+
+    def completed(self,result):
+        self.last_result=result
+        root=Path(result['folder']) if result.get('folder') else None
+        self.files.clear()
+        if root and root.is_dir():
+            for path in sorted(root.rglob('*')):
+                if path.is_file():
+                    item=QTreeWidgetItem([str(path.relative_to(root)),path.suffix.lstrip('.')]);item.setData(0,Qt.ItemDataRole.UserRole,str(path));self.files.addTopLevelItem(item)
+        self.result_status.setText('Готово. '+str(self.files.topLevelItemCount())+' файлов. Сохранено: '+str(root or 'нет файлов'))
+        self.folder_button.setEnabled(bool(root and root.exists()))
+        self.report_button.setEnabled(bool(result.get('report')))
+        rating_fields={'оценка_качества','оценка_искажений','оценка_на_слух','повторная_оценка_на_слух'}
+        has_ratings=False
+        if root:
+            for path in root.rglob('*.csv'):
+                with path.open(encoding='utf-8-sig',newline='') as stream:
+                    if rating_fields.intersection(next(csv.reader(stream,delimiter=';'),[])):has_ratings=True;break
+        self.rating_button.setEnabled(has_ratings)
+        self.rating_button.setToolTip('Внести реальные оценки после просмотра/прослушивания' if has_ratings else 'В этой операции субъективные оценки не собираются')
+        has_images=bool(result.get('images') or result.get('preview'))
+        self.controller.view_mode.setEnabled(has_images)
+        self.controller.single_source.setEnabled(has_images and self.controller.view_mode.currentIndex()==1)
+        if result.get('images') or result.get('preview'):self.result_tabs.setCurrentIndex(0)
+        else:self.result_tabs.setCurrentIndex(2)
+        self.changed(mark_stale=False)
+
+    def failed(self,message):self.result_status.setText('Операция не завершена: '+message.split('\n')[0])
+
+    def choose_output(self):
+        path=QFileDialog.getExistingDirectory(self,'Куда сохранять результаты',self.output.text())
+        if path:self.output.setText(path)
+
+    def open_file(self,item,*_):
+        path=Path(item.data(0,Qt.ItemDataRole.UserRole))
+        if path.suffix.lower() in ('.png','.bmp','.jpg','.jpeg'):
+            self.controller.show_data({path.stem:io.read_image(path)});self.result_tabs.setCurrentIndex(0)
+            self.controller.view_mode.setEnabled(True);self.controller.single_source.setEnabled(self.controller.view_mode.currentIndex()==1)
+        else:QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def update_file_action(self):
+        if not hasattr(self,'use_file'):return
+        item=self.files.currentItem()
+        key=next((k for k in self.operation.inputs if self.fields[k].file and self.active(k)),None)
+        enabled=bool(item and key and not self.busy)
+        if enabled:
+            extensions=re.findall(r'\*\.([a-zA-Z0-9]+)',self.fields[key].widget.filter_string)
+            enabled=not extensions or Path(item.data(0,Qt.ItemDataRole.UserRole)).suffix.lower().lstrip('.') in extensions
+        self.use_file.setEnabled(enabled)
+        self.transfer_file.setEnabled(bool(item) and not self.busy)
+        multiple=sum(self.fields[k].file and self.active(k) for k in self.operation.inputs)>1
+        self.use_file.setToolTip('Предложит выбрать конкретное входное поле' if multiple else ('Подставит путь в поле «'+self.fields[key].label+'»' if key else 'В выбранной операции нет входного файла'))
+
+    def transfer_selected_file(self):
+        item=self.files.currentItem()
+        if item:self.transfer_requested.emit(item.data(0,Qt.ItemDataRole.UserRole))
+
+    def use_selected_file(self):
+        item=self.files.currentItem()
+        if item is None:return
+        keys=[k for k in self.operation.inputs if self.fields[k].file and self.active(k)]
+        if len(keys)>1:
+            label,ok=QInputDialog.getItem(self,'Куда подставить файл','Выберите конкретное поле:',[self.fields[k].label for k in keys],0,False)
+            if not ok:return
+            key=next(k for k in keys if self.fields[k].label==label)
+        else:key=keys[0] if keys else None
+        if key:self.fields[key].widget.set(item.data(0,Qt.ItemDataRole.UserRole))
+
+    def edit_ratings(self):
+        from .ui import RatingEditor
+        root=Path(self.last_result['folder']) if self.last_result else None
+        if root:
+            dlg=RatingEditor(root,self)
+            if dlg.files:dlg.exec()
+            else:self.validation.setText('В этом результате нет редактируемых оценок. Для DSIS используйте операцию показа наблюдателю.')
+
+    def setup_operations(self):
+        from .workflow_definitions import define_operations
+        define_operations(self)
+
+    def present(self,cfg):
+        from .ui import TimedDSIS
+        ref,test,_=lab_itu500.stimuli(cfg)
+        dialog=TimedDSIS(ref,test,self);dialog.showFullScreen()
+        if dialog.exec()==dialog.DialogCode.Accepted and dialog.score is not None:
+            lab_itu500.record_vote(cfg,cfg['observer'],dialog.score,late=dialog.late)
+            self.controller.observer.clear()
+            self.controller.start(lab_itu500.statistics_only,cfg)

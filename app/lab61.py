@@ -110,6 +110,8 @@ def run_all(config,progress=lambda x:None,cancel=lambda:False):
     report.say(f'Изображение 2 (bicubic): {bic_path} — {bic.shape[1]}×{bic.shape[0]}')
     if min(*near.shape[:2],*bic.shape[:2])<200:report.say('ПРЕДУПРЕЖДЕНИЕ: одна из сторон изображения меньше 200 пикселей (требование преподавателя).')
     if cancel():raise InterruptedError('Остановлено пользователем')
+    saved_near=io.write_image(base/'исходные'/'Изображение1_nearest.bmp',near)
+    saved_bic=io.write_image(base/'исходные'/'Изображение2_bicubic.bmp',bic)
     qy=np.asarray(config.get('qy',m.QY_STANDARD),float)
     qc=np.asarray(config.get('qc',m.QC_STANDARD),float)
     downsample=config.get('chroma','average')
@@ -189,7 +191,7 @@ def run_all(config,progress=lambda x:None,cancel=lambda:False):
                'JPEG ограничивает Q до 255; при крупных масштабах ограничение указано в CSV.')
     report.finish({'nearest':near_path,'bicubic':bic_path,'scales':scales,'chroma_method':downsample})
     progress(f'ЛР61: полный отчет сохранён в {base}')
-    return {'folder':str(base),'preview':str(base/'Г_матрицы'/'Г_сравнение.png'),
+    return {'folder':str(base),'nearest':str(saved_near),'bicubic':str(saved_bic),'preview':str(base/'Г_матрицы'/'Г_сравнение.png'),
             'images':{'Исходное Bicubic':bic,
                       'Малые Q: низкие частоты':parts[0][1],
                       'Малые Q: высокие частоты':parts[1][1],
