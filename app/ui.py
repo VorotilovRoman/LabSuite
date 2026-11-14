@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
  QTabWidget,QFormLayout,QPlainTextEdit,QAbstractItemView,QSizePolicy,QFrame,QStackedWidget
 )
 from . import reporting
+from .report_viewer import ReportDialog
 from . import math_utils as m
 from . import external_ops as io
 from . import lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500,manual_ops
@@ -305,7 +306,7 @@ class BaseLab(QWidget):
         self.progressbar=QProgressBar();self.progressbar.setRange(0,1);self.progressbar.setValue(0);actions.addWidget(self.progressbar,1)
         btn=QPushButton('Вписать изображения / сбросить зум');btn.clicked.connect(lambda:[v.fit() for v in [*self.views,self.single_view]]);actions.addWidget(btn)
         btn=QPushButton('Папка результатов');btn.clicked.connect(self.open_folder);actions.addWidget(btn)
-        btn=QPushButton('Отчёт MD / выводы');btn.clicked.connect(self.report_dialog);actions.addWidget(btn)
+        btn=QPushButton('Предпросмотр отчёта / выводы');btn.clicked.connect(self.report_dialog);actions.addWidget(btn)
         btn=QPushButton('Оценки для отчёта');btn.clicked.connect(self.edit_ratings);actions.addWidget(btn)
         self.stop_button=QPushButton('Прервать');self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.cancel);actions.addWidget(self.stop_button)
@@ -406,7 +407,10 @@ class BaseLab(QWidget):
         self.last_folder=Path(result['folder']) if result.get('folder') else None
         self.last_report=result.get('report')
         self.log_msg('ГОТОВО: '+str(result.get('folder','')))
-        if self.last_report:self.log_msg('Отчёт Markdown: '+self.last_report)
+        if self.last_report:
+            self.settings.setValue(f'report/last_folder/{self.lab}',str(self.last_folder))
+            self.log_msg('Отчёт Markdown: '+self.last_report)
+            self.log_msg('Версия с картинками для браузера: '+str(Path(self.last_report).with_suffix('.html')))
         if result.get('metrics'):
             self.log_msg('Показатели: '+json.dumps(result['metrics'],ensure_ascii=False,default=str))
         comparison=None
@@ -425,7 +429,9 @@ class BaseLab(QWidget):
                 getattr(self,widget_name).set(result[key])
         if result.get('nearest') and hasattr(self,'nearest'):self.nearest.set(result['nearest'])
         if result.get('bicubic') and hasattr(self,'bicubic'):self.bicubic.set(result['bicubic'])
-        self.log_msg('Файлы сохранены. Откройте папку результатов или таблицы CSV.')
+        self.log_msg('Файлы сохранены. Откройте «Предпросмотр отчёта / выводы».')
+        if self.last_report and result.get('operation','').endswith('.run_all'):
+            self.report_dialog()
     def error(self,msg):
         self.log_msg('ОШИБКА: '+msg)
         QMessageBox.critical(self,'Ошибка выполнения',msg[:2500])
@@ -447,57 +453,25 @@ class BaseLab(QWidget):
              ('student_name','student_group','brigade')}
         cfg['report_template']=str(self.settings.value(f'report/templates/{self.lab}',
                                       self.settings.value('report/report_template','')))
-        cfg['group_results']=json.loads(str(self.settings.value(f'report/group/{self.lab}','[]')))
+        if cfg['report_template'] and Path(cfg['report_template']).name.casefold()=='отчет.md' and (Path(cfg['report_template']).parent/'report_context.json').exists():
+            cfg['report_template']=''
+            self.settings.setValue(f'report/templates/{self.lab}','')
+        cfg['group_results']=[]  # Group comparison is opt-in in the report viewer.
         cfg['report_notes']=json.loads(str(self.settings.value(f'report/notes/{self.lab}','{}')))
         return cfg
     def report_dialog(self):
-        if self.worker is not None and self.worker.isRunning():return
-        dlg=QDialog(self);dlg.setWindowTitle('Markdown-отчёт: текст студента');dlg.resize(780,650)
-        layout=QVBoxLayout(dlg)
-        layout.addWidget(QLabel('Текст сохраняется для этой работы. После правки оценок обновите отчёт.'))
-        selected_folder=[getattr(self,'last_folder',None)]
-        folder_button=QPushButton('Выбрать папку ранее сохранённого отчёта');layout.addWidget(folder_button)
-        def choose_folder():
-            value=QFileDialog.getExistingDirectory(dlg,'Папка отчёта',str(io.result_dir(self.lab)))
-            if not value:return
-            try:
-                context=json.loads((Path(value)/'report_context.json').read_text(encoding='utf-8'))
-                if context['lab']!=str(self.lab):raise ValueError('Выбрана папка другой лабораторной работы')
-                for key,editor in editors.items():editor.setPlainText(context['config'].get('report_notes',{}).get(key,''))
-                selected_folder[0]=Path(value);folder_button.setText(value)
-            except Exception as exc:QMessageBox.warning(dlg,'Не удалось открыть отчёт',str(exc))
-        folder_button.clicked.connect(choose_folder)
-        group_files=json.loads(str(self.settings.value(f'report/group/{self.lab}','[]')))
-        group_label=QLabel(f'CSV группы: {len(group_files)}');layout.addWidget(group_label)
-        group_button=QPushButton('Выбрать CSV результатов группы (отмена — очистить)');layout.addWidget(group_button)
-        def choose_group():
-            files,_=QFileDialog.getOpenFileNames(dlg,'CSV группы','','CSV (*.csv)')
-            group_files[:]=files;group_label.setText(f'CSV группы: {len(files)}')
-        group_button.clicked.connect(choose_group)
-        tabs=QTabWidget();layout.addWidget(tabs)
-        notes=self.report_config()['report_notes'];editors={}
-        for key,label in [('hypothesis','Предварительный вывод'),('observations','Наблюдения'),
-                          ('conditions','Условия / группа'),('conclusions','Выводы'),
-                          ('answers','Вопросы и ответы'),('sources','Источники')]:
-            editor=QPlainTextEdit();editor.setPlainText(notes.get(key,''));tabs.addTab(editor,label);editors[key]=editor
-        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);layout.addWidget(buttons)
-        if dlg.exec()!=QDialog.DialogCode.Accepted:return
-        self.settings.setValue(f'report/group/{self.lab}',json.dumps(group_files,ensure_ascii=False))
-        self.settings.setValue(f'report/notes/{self.lab}',json.dumps({k:e.toPlainText() for k,e in editors.items()},ensure_ascii=False))
-        folder=selected_folder[0]
-        if folder is None:
-            selected=QFileDialog.getExistingDirectory(self,'Папка готового отчёта',str(io.result_dir(self.lab)))
-            if not selected:return
-            folder=Path(selected)
-        try:
-            context=json.loads((folder/'report_context.json').read_text(encoding='utf-8'))
-            if context['lab']!=str(self.lab):raise ValueError('Выбрана папка другой лабораторной работы')
-            path=reporting.generate_report(folder,{**context['config'],**self.report_config()},self.lab,context)
-            self.last_report=str(path);self.last_folder=folder
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-            self.log_msg('Отчёт обновлён: '+str(path))
-        except Exception as exc:self.error(str(exc))
+        folder=getattr(self,'last_folder',None) if getattr(self,'last_report',None) else None
+        folder=folder or self.settings.value(f'report/last_folder/{self.lab}',None)
+        if getattr(self,'report_window',None) is not None:
+            self.report_window.close()
+        self.report_window=ReportDialog(self.lab,folder,self.report_config(),self)
+        self.report_window.saved.connect(self._report_saved)
+        self.report_window.show();self.report_window.raise_();self.report_window.activateWindow()
+    def _report_saved(self,result):
+        self.last_folder=Path(result['folder']);self.last_report=result['report']
+        self.settings.setValue(f'report/last_folder/{self.lab}',str(self.last_folder))
+        self.settings.setValue(f'report/notes/{self.lab}',json.dumps(result['config']['report_notes'],ensure_ascii=False))
+        self.log_msg('Отчёт и предпросмотр обновлены: '+self.last_report)
     def restore(self,widgets):
         for key,w in widgets.items():
             value=self.settings.value(f'lab{self.lab}/{key}',None)
@@ -1362,15 +1336,28 @@ class MainWindow(QMainWindow):
             edit=QLineEdit(str(settings.value('report/'+key,'')))
             edit.textChanged.connect(lambda value,k=key:settings.setValue('report/'+k,value))
             profile.addRow(label,edit)
-        self.template_picker=FilePicker('Шаблон этой работы MD',filter_string='Markdown (*.md);;Все файлы (*)')
+        self.template_picker=FilePicker('Шаблон оформления MD (не готовый отчёт)',filter_string='Markdown (*.md);;Все файлы (*)')
         def load_template(index):
             lab=self.labs[index].lab
             path=str(settings.value(f'report/templates/{lab}',settings.value('report/report_template','')))
+            if path and Path(path).name.casefold()=='отчет.md' and (Path(path).parent/'report_context.json').exists():
+                path='';settings.setValue(f'report/templates/{lab}','')
             self.template_picker.input.blockSignals(True)
             self.template_picker.set(path)
             self.template_picker.input.setPlaceholderText('Автоматически: '+reporting.template_for(lab).name)
             self.template_picker.input.blockSignals(False)
         def save_template(value):
+            if value and Path(value).name.casefold()=='отчет.md' and (Path(value).parent/'report_context.json').is_file():
+                self.template_picker.input.blockSignals(True)
+                self.template_picker.set('')
+                self.template_picker.input.blockSignals(False)
+                settings.setValue(f'report/templates/{self.labs[self.tabs.currentIndex()].lab}','')
+                tab=self.labs[self.tabs.currentIndex()]
+                tab.last_folder=Path(value).parent
+                tab.last_report=str(value)
+                tab.report_dialog()
+                tab.log_msg('Открыт готовый отчёт. Поле шаблона оставлено в автоматическом режиме.')
+                return
             settings.setValue(f'report/templates/{self.labs[self.tabs.currentIndex()].lab}',value)
         self.template_picker.changed.connect(save_template)
         self.tabs.currentChanged.connect(load_template)

@@ -53,9 +53,11 @@ def main():
     if args.report_notes:
         cfg['report_notes']=json.loads(Path(args.report_notes).read_text(encoding='utf-8'))
     if args.refresh_report:
-        root=Path(args.refresh_report)
-        context=json.loads((root/'report_context.json').read_text(encoding='utf-8'))
-        if context['lab']!=args.lab:p.error('Папка относится к другой лабораторной работе')
+        from app.report_sources import report_folders, load_context
+        folders=report_folders(args.refresh_report)
+        if len(folders)!=1:p.error('Найдено несколько отчётов: укажите папку конкретного запуска')
+        root=folders[0]
+        context=load_context(root,args.lab)
         updates={k:v for k,v in cfg.items() if k in ('student_name','student_group','brigade','report_template','report_notes','group_results') and v}
         print(reporting.generate_report(root,{**context['config'],**updates},args.lab,context))
         return 0

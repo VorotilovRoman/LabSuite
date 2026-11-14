@@ -115,6 +115,8 @@ class Workflows(unittest.TestCase):
                     report=Path(result['report']).read_text()
                     self.assertIn('Тестовый студент',report)
                     self.assertIn('## 5.',report)
+                    html=Path(result['report']).with_suffix('.html').read_text()
+                    self.assertIn('data:image/png;base64,',html)
                     self.assertTrue(list(Path(result['folder']).rglob('*.csv')))
                     if lab=='Audacity':self.assertEqual(result['metrics']['ошибок'],0)
                     if lab=='ITU500':

@@ -67,6 +67,10 @@ FIELD_NAMES = ('student_name', 'student_group', 'brigade', 'title', 'lab', 'repo
 
 def template_for(lab, config=None):
     override = (config or {}).get('report_template')
+    if override and Path(override).is_dir():
+        raise ValueError('В поле шаблона выбран каталог. Папку результатов открывайте кнопкой «Предпросмотр отчёта».')
+    if override and Path(override).name.casefold() == 'отчет.md' and (Path(override).parent/'report_context.json').exists():
+        raise ValueError('Выбран готовый отчёт вместо шаблона. Очистите поле шаблона и откройте этот файл кнопкой «Предпросмотр отчёта».')
     return Path(override) if override else BUILTIN_TEMPLATES.get(str(lab), DEFAULT_TEMPLATE)
 
 
@@ -118,7 +122,7 @@ def generate_report(folder, config, lab, result=None):
     if not isinstance(notes,dict) or any(not isinstance(v,str) for v in notes.values()):
         raise ValueError('Заметки отчёта должны быть JSON-объектом с текстовыми значениями')
     manual = lambda key: notes.get(key, '').strip() or '_Заполнить студенту после выполнения соответствующего этапа._'
-    files = sorted(p for p in root.rglob('*') if p.is_file() and p.name not in ('ОТЧЕТ.md', 'report_context.json'))
+    files = sorted(p for p in root.rglob('*') if p.is_file() and p.name not in ('ОТЧЕТ.md', 'ОТЧЕТ.html', 'report_context.json'))
     artifacts = []
     for p in files:
         if p.suffix.lower() == '.csv':
@@ -171,6 +175,8 @@ def generate_report(folder, config, lab, result=None):
     target.write_text(rendered, encoding='utf-8')
     context = {'lab': code, 'config': config, 'operation': result.get('operation', '')}
     (root / 'report_context.json').write_text(json.dumps(context, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
+    from .report_html import export_html
+    export_html(target)
     return target
 
 
