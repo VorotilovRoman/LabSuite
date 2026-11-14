@@ -444,7 +444,9 @@ class BaseLab(QWidget):
         else:dlg.exec()
     def report_config(self):
         cfg={key:str(self.settings.value('report/'+key,'')) for key in
-             ('student_name','student_group','brigade','report_template')}
+             ('student_name','student_group','brigade')}
+        cfg['report_template']=str(self.settings.value(f'report/templates/{self.lab}',
+                                      self.settings.value('report/report_template','')))
         cfg['group_results']=json.loads(str(self.settings.value(f'report/group/{self.lab}','[]')))
         cfg['report_notes']=json.loads(str(self.settings.value(f'report/notes/{self.lab}','{}')))
         return cfg
@@ -1360,11 +1362,20 @@ class MainWindow(QMainWindow):
             edit=QLineEdit(str(settings.value('report/'+key,'')))
             edit.textChanged.connect(lambda value,k=key:settings.setValue('report/'+k,value))
             profile.addRow(label,edit)
-        template=FilePicker('Шаблон отчёта MD',filter_string='Markdown (*.md);;Все файлы (*)')
-        template.set(settings.value('report/report_template',''))
-        template.input.setPlaceholderText('Пусто — встроенный шаблон templates/report.md')
-        template.changed.connect(lambda value:settings.setValue('report/report_template',value))
-        column.addWidget(template);column.addWidget(self.tabs,1)
+        self.template_picker=FilePicker('Шаблон этой работы MD',filter_string='Markdown (*.md);;Все файлы (*)')
+        def load_template(index):
+            lab=self.labs[index].lab
+            path=str(settings.value(f'report/templates/{lab}',settings.value('report/report_template','')))
+            self.template_picker.input.blockSignals(True)
+            self.template_picker.set(path)
+            self.template_picker.input.setPlaceholderText('Автоматически: '+reporting.template_for(lab).name)
+            self.template_picker.input.blockSignals(False)
+        def save_template(value):
+            settings.setValue(f'report/templates/{self.labs[self.tabs.currentIndex()].lab}',value)
+        self.template_picker.changed.connect(save_template)
+        self.tabs.currentChanged.connect(load_template)
+        load_template(self.tabs.currentIndex())
+        column.addWidget(self.template_picker);column.addWidget(self.tabs,1)
         self.setCentralWidget(panel)
         self.statusBar().showMessage('Светлая тема. Средняя кнопка мыши — сброс масштаба; ручное переключение 4/1 окна.')
     def closeEvent(self,event):

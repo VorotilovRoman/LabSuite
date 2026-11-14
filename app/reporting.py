@@ -54,6 +54,22 @@ SPECS = {
         'DSIS использует шкалу заметности искажений от 1 до 5. Среднее и доверительный интервал описывают собранную выборку. PSNR является дополнительной объективной метрикой и не определяет баллы людей.')
 }
 DEFAULT_TEMPLATE = Path(__file__).resolve().parent.parent / 'templates' / 'report.md'
+BUILTIN_TEMPLATES = {lab: DEFAULT_TEMPLATE.with_name(filename) for lab, filename in {
+    '61': 'lab61.md', '64': 'lab64.md', '65': 'lab65.md',
+    'FFmpeg': 'ffmpeg.md', 'Audacity': 'audacity.md', 'ITU500': 'itu500.md'
+}.items()}
+REPORT_NUMBERS = {'FFmpeg': '1', 'Audacity': '2', 'ITU500': '3'}
+FIELD_NAMES = ('student_name', 'student_group', 'brigade', 'title', 'lab', 'report_number',
+               'date', 'year', 'goal', 'body', 'tasks', 'theory', 'parameters', 'protocol',
+               'results', 'hypothesis', 'conclusions', 'observations', 'conditions',
+               'answers', 'sources', 'checklist', 'files', 'summary')
+
+
+def template_for(lab, config=None):
+    override = (config or {}).get('report_template')
+    return Path(override) if override else BUILTIN_TEMPLATES.get(str(lab), DEFAULT_TEMPLATE)
+
+
 TOKEN = re.compile(r'{{\s*([A-Za-z_]\w*)\s*}}')
 
 
@@ -82,7 +98,7 @@ def render_template(template, fields):
         raise ValueError('Неизвестные поля шаблона: ' + ', '.join(sorted(unknown)))
     rendered = TOKEN.sub(lambda m: str(fields[m[1]]), template)
     # A custom title page cannot accidentally discard the experiment evidence.
-    if 'body' not in TOKEN.findall(template):
+    if 'body' not in TOKEN.findall(template) and not {'protocol', 'results', 'files'}.issubset(TOKEN.findall(template)):
         rendered += '\n\n' + fields['body']
     return rendered
 
@@ -103,13 +119,13 @@ def generate_report(folder, config, lab, result=None):
         raise ValueError('Заметки отчёта должны быть JSON-объектом с текстовыми значениями')
     manual = lambda key: notes.get(key, '').strip() or '_Заполнить студенту после выполнения соответствующего этапа._'
     files = sorted(p for p in root.rglob('*') if p.is_file() and p.name not in ('ОТЧЕТ.md', 'report_context.json'))
-    results = []
+    artifacts = []
     for p in files:
         if p.suffix.lower() == '.csv':
-            results += ['### ' + text(p.relative_to(root)), table(p), '']
+            artifacts.append((p.relative_to(root).as_posix(), '#### ' + text(p.relative_to(root)) + '\n\n' + table(p)))
     for p in files:
         if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.bmp'):
-            results += ['### ' + text(p.relative_to(root)), f'![{text(p.stem)}]({link(p, root)})', '']
+            artifacts.append((p.relative_to(root).as_posix(), '#### ' + text(p.relative_to(root)) + f'\n\n![{text(p.stem)}]({link(p, root)})'))
     params = {k: v for k, v in config.items() if k not in ('report_notes', 'report_template')}
     details = []
     for p in files:
@@ -117,26 +133,38 @@ def generate_report(folder, config, lab, result=None):
             raw = p.read_text(encoding='utf-8-sig')
             fence = '`' * max(3, max((len(m[0]) + 1 for m in re.finditer(r'`+', raw)), default=3))
             details += ['### ' + text(p.relative_to(root)), fence, raw, fence, '']
-    body = '\n\n'.join([
-        '## 1. Цель и задачи\n\n' + goal + '\n\n' + '\n'.join('- ' + s for s in tasks),
-        '## 2. Предварительный вывод\n\n' + manual('hypothesis'),
+    from .report_layout import group_results
+    now = datetime.now().astimezone()
+    fields = {
+        'student_name': text(config.get('student_name') or 'Не указано'),
+        'student_group': text(config.get('student_group') or 'Не указана'),
+        'brigade': text(config.get('brigade') or 'Не указана'),
+        'title': title, 'lab': code, 'report_number': REPORT_NUMBERS.get(code, code),
+        'date': now.isoformat(timespec='seconds'), 'year': str(now.year), 'goal': goal,
+        'tasks': '\n'.join('- ' + item for item in tasks), 'theory': theory,
+        'parameters': '```json\n' + json.dumps(params, ensure_ascii=False, indent=2, default=str) + '\n```',
+        'protocol': str(result.get('operation', '')) + '\n\n' + '\n'.join(details),
+        'results': group_results(code, artifacts),
+        'checklist': '\n'.join('- [ ] ' + item for item in tasks) + '\n\nФлажки заполняет студент: наличие отчёта не означает выполнение всех опытов. Пустые оценки не заменяются расчётными баллами.',
+        'files': '\n'.join(f'- [{text(p.relative_to(root))}]({link(p, root)})' for p in files) or '_Файлов нет._',
+        'summary': f'В папке выбранной операции: {sum(p.suffix.lower()==".csv" for p in files)} CSV, '
+                   f'{sum(p.suffix.lower() in (".png", ".bmp", ".jpg", ".jpeg") for p in files)} иллюстраций. '
+                   'Статусы ошибок и неподдержанные режимы приведены в таблицах и протоколе. Это перечень файлов, а не подтверждение полноты задания.'
+    }
+    fields.update({key: manual(key) for key in ('hypothesis', 'conclusions', 'observations', 'conditions', 'answers', 'sources')})
+    fields['body'] = '\n\n'.join([
+        '## 1. Цель и задачи\n\n' + goal + '\n\n' + fields['tasks'],
+        '## 2. Предварительный вывод\n\n' + fields['hypothesis'],
         '## 3. Теоретические сведения\n\n' + theory,
-        '## 4. Пошаговый протокол\n\n' + str(result.get('operation', '')) + '\n\n### Параметры запуска\n\n```json\n' + json.dumps(params, ensure_ascii=False, indent=2, default=str) + '\n```\n\n' + '\n'.join(details),
-        '## 5. Сводные данные эксперимента\n\n' + ('\n'.join(results) or '_Таблиц и иллюстраций нет для выбранной операции._'),
-        '## 6. Выводы и наблюдения\n\n' + manual('conclusions'),
-        '### Прослушивание / визуальная оценка\n\n' + manual('observations'),
-        '### Условия, источник материала и сравнение в группе\n\n' + manual('conditions'),
-        '## 7. Контрольные вопросы и ответы\n\n' + manual('answers'),
-        '## 8. Источники\n\nМетодические указания к работе ' + code + '; README LabSuite.\n\n' + manual('sources'),
-        '## Приложение. Проверка полноты\n\n' + '\n'.join('- [ ] ' + s for s in tasks) + '\n\nФлажки заполняет студент: наличие отчёта не означает выполнение всех опытов. Пустые оценки не заменяются расчётными баллами.',
-        '## Файлы результатов\n\n' + '\n'.join(f'- [{text(p.relative_to(root))}]({link(p, root)})' for p in files)
+        '## 4. Пошаговый протокол\n\n' + fields['parameters'] + '\n\n' + fields['protocol'],
+        '## 5. Сводные данные эксперимента\n\n' + fields['summary'] + '\n\n' + fields['results'],
+        '## 6. Выводы и наблюдения\n\n' + fields['conclusions'] + '\n\n' + fields['observations'] + '\n\n' + fields['conditions'],
+        '## 7. Контрольные вопросы и ответы\n\n' + fields['answers'],
+        '## 8. Источники\n\nМетодические указания к работе ' + code + '; README LabSuite.\n\n' + fields['sources'],
+        '## Приложение. Проверка полноты\n\n' + fields['checklist'],
+        '## Файлы результатов\n\n' + fields['files']
     ])
-    fields = {'student_name': text(config.get('student_name') or 'Не указано'),
-              'student_group': text(config.get('student_group') or 'Не указана'),
-              'brigade': text(config.get('brigade') or 'Не указана'),
-              'title': title, 'lab': code, 'date': datetime.now().astimezone().isoformat(timespec='seconds'),
-              'goal': goal, 'body': body}
-    template_path = Path(config.get('report_template') or DEFAULT_TEMPLATE)
+    template_path = template_for(code, config)
     template = template_path.read_text(encoding='utf-8-sig')
     rendered = render_template(template, fields)
     target = root / 'ОТЧЕТ.md'
@@ -150,8 +178,8 @@ def run_with_report(fn, config, lab, progress=lambda s: None, cancel=lambda: Fal
     """Isolate runs so that a report never includes stale results of earlier runs."""
     cfg = dict(config)
     # Validate the template before running an expensive experiment.
-    template = Path(cfg.get('report_template') or DEFAULT_TEMPLATE).read_text(encoding='utf-8-sig')
-    render_template(template, dict.fromkeys(('student_name', 'student_group', 'brigade', 'title', 'lab', 'date', 'goal', 'body'), ''))
+    template = template_for(lab, cfg).read_text(encoding='utf-8-sig')
+    render_template(template, dict.fromkeys(FIELD_NAMES, ''))
     from .external_ops import result_dir
     base = Path(cfg.get('output') or result_dir(lab))
     # Votes are retained at the configured ITU root; do not hide them in a new run.
