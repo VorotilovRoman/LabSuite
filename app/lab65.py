@@ -110,8 +110,7 @@ def run_all(config,progress=lambda x:None,cancel=lambda:False):
         data={'σ_или_v':lev,'σ_пикс':255*(np.sqrt(lev) if interp=='variance_fraction' else lev),
               'PSNR_дБ':m.psnr(clean,noisy),'оценка_качества':'','оценка_искажений':''}
         gauss.append(data);noises.append(noisy)
-        if lev in (GAUSSIAN_LEVELS[0],GAUSSIAN_LEVELS[-1]):
-            io.write_image(root/'01_шумы'/f'гауссов_{lev:g}.png',noisy)
+        io.write_image(root/'01_шумы'/f'гауссов_{lev:g}.png',noisy)
         progress(f'ЛР65: гауссов шум {lev:g}')
     report.table('гауссов_шум',gauss,title='Зависимость PSNR от параметра гауссова шума')
     io.plot_series(root/'графики'/'65_гауссов_шум_PSNR.png',
@@ -127,8 +126,7 @@ def run_all(config,progress=lambda x:None,cancel=lambda:False):
         impulses.append({'вероятность_%':p*100,'PSNR_дБ':m.psnr(clean,noisy),
                          'оценка_качества':'','оценка_искажений':''})
         noises.append(noisy)
-        if p in (IMPULSE_LEVELS[0],IMPULSE_LEVELS[-1]):
-            io.write_image(root/'01_шумы'/f'импульс_{p:g}.png',noisy)
+        io.write_image(root/'01_шумы'/f'импульс_{p:g}.png',noisy)
         progress(f'ЛР65: импульсный шум {p*100:g}%')
     report.table('импульсный_шум',impulses,title='Зависимость PSNR от вероятности импульсного шума')
     io.plot_series(root/'графики'/'65_импульс_PSNR.png',
@@ -160,6 +158,8 @@ def run_all(config,progress=lambda x:None,cancel=lambda:False):
         for n,s in GAUSS_CONFIGS:
             out,val=add('Гауссов',{'size':n,'sigma':s},f'Гауссов {n}×{n} σ={s:g}',mean_rows)
             if n==3 and s==1:compare.append((f'Гауссов 3×3 • {val:.1f}дБ',out))
+        for n in (3,5):
+            add('Усредняющий',{'size':n},f'Усредняющий {n}×{n}',mean_rows)
         out,val=add('Гауссов',{'size':3,'sigma':sigma_home},f'Гауссов 3×3 σ_дом={sigma_home:g}',mean_rows)
         for threshold in THRESHOLDS:
             out,val=add('Пороговый',{'threshold':threshold},f'Пороговый min={threshold}%',threshold_rows)

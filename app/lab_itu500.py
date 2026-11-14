@@ -125,11 +125,13 @@ def statistics_only(config,progress=lambda s:None,cancel=lambda:False):
 
 
 def run_all(config,progress=lambda s:None,cancel=lambda:False):
-    output=root_dir(config)/'полный отчет';io.ensure(output)
+    output=root_dir(config)/'полный отчет'/experiment_id(config);io.ensure(output)
     if cancel():raise InterruptedError('Остановлено')
     ref,test,mode=stimuli(config)
     io.write_image(output/'01_эталон.png',ref)
     io.write_image(output/'02_тест.png',test)
+    from .presentation import export_dsis
+    export_dsis(output/'01_эталон.png',output/'02_тест.png',output/'DSIS_I.pptx')
     diff=np.abs(ref.astype(np.int16)-test.astype(np.int16)).astype(np.uint8)
     amplified=np.minimum(255,diff.astype(np.float64)*4).astype(np.uint8)
     io.write_image(output/'03_разность_увеличена_x4.png',amplified)

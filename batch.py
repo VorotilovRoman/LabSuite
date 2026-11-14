@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Пакетный запуск математических работ 61/64/65 и настоящей FFmpeg-работы."""
 import argparse
+from app import reporting
 from app import lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500
 
 
@@ -11,6 +12,13 @@ def _sizes(s):
 def main():
     p=argparse.ArgumentParser(description='Полный протокол лабораторной: python batch.py --lab FFmpeg ...')
     p.add_argument('--lab',choices=('61','64','65','FFmpeg','Audacity','ITU500'),required=True)
+    p.add_argument('--group-results',nargs='+',help='CSV результатов группы для сравнения')
+    p.add_argument('--student-name',default='')
+    p.add_argument('--student-group',default='')
+    p.add_argument('--brigade',default='')
+    p.add_argument('--report-template',help='Пользовательский шаблон Markdown')
+    p.add_argument('--report-notes',help='JSON: hypothesis, observations, conditions, conclusions, answers, sources')
+    p.add_argument('--refresh-report',help='Папка отчёта: обновить MD без повторного расчёта')
     p.add_argument('--image');p.add_argument('--image2');p.add_argument('--image-352')
     p.add_argument('--source');p.add_argument('--nearest');p.add_argument('--bicubic')
     p.add_argument('--factor',type=int,default=4);p.add_argument('--a',type=int);p.add_argument('--b',type=int)
@@ -28,7 +36,7 @@ def main():
     p.add_argument('--duration',type=float,default=12.)
     p.add_argument('--codec',default='MP3',choices=['MP3','AAC','Vorbis','AC3'])
     p.add_argument('--bitrates',default='320;160;80;40;20')
-    p.add_argument('--codec-rate',type=int,default=44100)
+    p.add_argument('--codec-rate',type=int,default=0,help='0 — исходная частота музыки/шума')
     p.add_argument('--no-noise',action='store_true')
     p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('--ffprobe',default='ffprobe')
     p.add_argument('--codecs',default='AV1;H.265;H.264;MPEG-2')
@@ -40,6 +48,17 @@ def main():
     cfg={key:value for key,value in vars(args).items() if value is not None}
     cfg['image_352']=cfg.pop('image_352',None)
     cfg.pop('lab',None)
+    import json
+    from pathlib import Path
+    if args.report_notes:
+        cfg['report_notes']=json.loads(Path(args.report_notes).read_text(encoding='utf-8'))
+    if args.refresh_report:
+        root=Path(args.refresh_report)
+        context=json.loads((root/'report_context.json').read_text(encoding='utf-8'))
+        if context['lab']!=args.lab:p.error('Папка относится к другой лабораторной работе')
+        updates={k:v for k,v in cfg.items() if k in ('student_name','student_group','brigade','report_template','report_notes','group_results') and v}
+        print(reporting.generate_report(root,{**context['config'],**updates},args.lab,context))
+        return 0
     if args.lab=='61':
         if args.image and not args.bicubic:cfg['bicubic']=args.image
         fn=lab61.run_all
@@ -62,7 +81,7 @@ def main():
         cfg['bitrate_resolutions']=_sizes(args.bitrate_resolutions)
         cfg['multipliers']=[float(x) for x in args.multipliers.split(';') if x.strip()]
         fn=lab_ffmpeg.run_all
-    result=fn(cfg,progress=lambda s:print(s,flush=True))
+    result=reporting.run_with_report(fn,cfg,args.lab,progress=lambda s:print(s,flush=True))
     print('\nГотово:',result['folder'])
     return 0
 

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
  QHeaderView,QDialog,QDialogButtonBox,QFileDialog,QMessageBox,QTextEdit,QProgressBar,
  QTabWidget,QFormLayout,QPlainTextEdit,QAbstractItemView,QSizePolicy,QFrame,QStackedWidget
 )
+from . import reporting
 from . import math_utils as m
 from . import external_ops as io
 from . import lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500,manual_ops
@@ -178,12 +179,12 @@ class BatchWorker(QThread):
     progress=Signal(str)
     complete=Signal(object)
     failed=Signal(str)
-    def __init__(self,func,config):
-        super().__init__();self.func=func;self.config=config;self._stop=False
+    def __init__(self,func,config,lab):
+        super().__init__();self.func=func;self.config=config;self.lab=lab;self._stop=False
     def stop(self):self._stop=True
     def run(self):
         try:
-            result=self.func(self.config,progress=self.progress.emit,cancel=lambda:self._stop)
+            result=reporting.run_with_report(self.func,self.config,self.lab,progress=self.progress.emit,cancel=lambda:self._stop)
             self.complete.emit(result)
         except InterruptedError as e:self.failed.emit(str(e))
         except Exception as e:self.failed.emit(f'{e}\n\n{traceback.format_exc()}')
@@ -196,9 +197,9 @@ class RatingEditor(QDialog):
         self.setWindowTitle('Субъективные оценки для отчёта (1–5)');self.resize(1000,690)
         lay=QVBoxLayout(self)
         lay.addWidget(QLabel('Баллы выставляются наблюдателем, а не автоматически из PSNR. '
-                             'После изменения таблица CSV сохраняется в папку «таблицы».'))
-        self.options=QComboBox();self.files=sorted((self.root/'таблицы').glob('*.csv'))
-        self.files=[f for f in self.files if 'оценка_качества' in (io.read_csv(f)[0] if io.read_csv(f) else {})]
+                             'После изменения сохраняется выбранная CSV. Обновите MD через «Отчёт MD / выводы».'))
+        self.options=QComboBox();self.files=sorted(self.root.rglob('*.csv'))
+        self.files=[f for f in self.files if any('оценка' in k for k in (io.read_csv(f)[0] if io.read_csv(f) else {}))]
         for f in self.files:self.options.addItem(f.name)
         lay.addWidget(self.options)
         self.table=QTableWidget();self.table.setAlternatingRowColors(True);lay.addWidget(self.table,1)
@@ -215,7 +216,7 @@ class RatingEditor(QDialog):
         for i,row in enumerate(self.rows):
             for j,key in enumerate(self.cols):
                 item=QTableWidgetItem(row.get(key,''))
-                if key not in ('оценка_качества','оценка_искажений'):
+                if key not in ('оценка_качества','оценка_искажений','оценка_на_слух','повторная_оценка_на_слух','наблюдения'):
                     item.setFlags(item.flags()&~Qt.ItemFlag.ItemIsEditable)
                 self.table.setItem(i,j,item)
         self.table.resizeColumnsToContents()
@@ -224,9 +225,9 @@ class RatingEditor(QDialog):
         if idx<0:return
         for i,row in enumerate(self.rows):
             for j,key in enumerate(self.cols):
-                if key not in ('оценка_качества','оценка_искажений'):continue
+                if key not in ('оценка_качества','оценка_искажений','оценка_на_слух','повторная_оценка_на_слух','наблюдения'):continue
                 val=self.table.item(i,j).text().strip()
-                if key=='оценка_качества' and val not in ('','1','2','3','4','5'):
+                if key in ('оценка_качества','оценка_на_слух','повторная_оценка_на_слух') and val not in ('','1','2','3','4','5'):
                     QMessageBox.warning(self,'Ошибка',f'Строка {i+1}: оценка качества должна быть 1–5 или пустая');return
                 row[key]=val
         io.write_csv(self.files[idx],self.rows,self.cols)
@@ -236,9 +237,9 @@ class RatingEditor(QDialog):
         for row in self.rows:lines.append(' | '.join(str(row.get(k,'')) for k in self.cols))
         io.write_text(self.root/('РУЧНЫЕ_ОЦЕНКИ_'+self.files[idx].stem+'.txt'),'\n'.join(lines)+'\n')
         if 'число_коэффициентов' in self.cols:
-            io.subject_rating_plot(self.root,self.files[idx].name)
+            io.subject_rating_plot(self.files[idx].parent.parent,self.files[idx].name)
         if 'множитель' in self.cols:
-            io.subject_rating_plot(self.root,self.files[idx].name,x='множитель')
+            io.subject_rating_plot(self.files[idx].parent.parent,self.files[idx].name,x='множитель')
         QMessageBox.information(self,'Сохранено','Оценки сохранены в CSV. Графики ручных оценок обновлены, когда имеются численные данные.')
 
 
@@ -304,6 +305,7 @@ class BaseLab(QWidget):
         self.progressbar=QProgressBar();self.progressbar.setRange(0,1);self.progressbar.setValue(0);actions.addWidget(self.progressbar,1)
         btn=QPushButton('Вписать изображения / сбросить зум');btn.clicked.connect(lambda:[v.fit() for v in [*self.views,self.single_view]]);actions.addWidget(btn)
         btn=QPushButton('Папка результатов');btn.clicked.connect(self.open_folder);actions.addWidget(btn)
+        btn=QPushButton('Отчёт MD / выводы');btn.clicked.connect(self.report_dialog);actions.addWidget(btn)
         btn=QPushButton('Оценки для отчёта');btn.clicked.connect(self.edit_ratings);actions.addWidget(btn)
         self.stop_button=QPushButton('Прервать');self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.cancel);actions.addWidget(self.stop_button)
@@ -389,7 +391,8 @@ class BaseLab(QWidget):
         self.single_view._scene.clear();self.single_view._item=None
     def start(self,fn,config):
         if self.worker is not None and self.worker.isRunning():return
-        self.worker=BatchWorker(fn,config)
+        config={**config,**self.report_config()}
+        self.worker=BatchWorker(fn,config,self.lab)
         self.worker.progress.connect(self.log_msg)
         self.worker.complete.connect(self.done)
         self.worker.failed.connect(self.error)
@@ -400,7 +403,10 @@ class BaseLab(QWidget):
     def _finish(self):
         self.progressbar.setRange(0,1);self.progressbar.setValue(1);self.stop_button.setEnabled(False)
     def done(self,result):
+        self.last_folder=Path(result['folder']) if result.get('folder') else None
+        self.last_report=result.get('report')
         self.log_msg('ГОТОВО: '+str(result.get('folder','')))
+        if self.last_report:self.log_msg('Отчёт Markdown: '+self.last_report)
         if result.get('metrics'):
             self.log_msg('Показатели: '+json.dumps(result['metrics'],ensure_ascii=False,default=str))
         comparison=None
@@ -428,14 +434,68 @@ class BaseLab(QWidget):
     def log_msg(self,msg):self.log.appendPlainText(str(msg))
     def open_folder(self):
         io.ensure(io.result_dir(self.lab))
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(io.result_dir(self.lab))))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(getattr(self,'last_folder',None) or io.result_dir(self.lab))))
     def edit_ratings(self):
-        root=io.result_dir(self.lab)/'полный отчет'
-        if not (root/'таблицы').exists():
+        root=getattr(self,'last_folder',None) or io.result_dir(self.lab)/'полный отчет'
+        if not root.exists():
             QMessageBox.information(self,'Нет таблиц','Сначала выполните «Запустить все операции для отчёта».');return
         dlg=RatingEditor(root,self)
         if not dlg.files:QMessageBox.information(self,'Нет таблиц','CSV с колонками субъективных оценок не найден.')
         else:dlg.exec()
+    def report_config(self):
+        cfg={key:str(self.settings.value('report/'+key,'')) for key in
+             ('student_name','student_group','brigade','report_template')}
+        cfg['group_results']=json.loads(str(self.settings.value(f'report/group/{self.lab}','[]')))
+        cfg['report_notes']=json.loads(str(self.settings.value(f'report/notes/{self.lab}','{}')))
+        return cfg
+    def report_dialog(self):
+        if self.worker is not None and self.worker.isRunning():return
+        dlg=QDialog(self);dlg.setWindowTitle('Markdown-отчёт: текст студента');dlg.resize(780,650)
+        layout=QVBoxLayout(dlg)
+        layout.addWidget(QLabel('Текст сохраняется для этой работы. После правки оценок обновите отчёт.'))
+        selected_folder=[getattr(self,'last_folder',None)]
+        folder_button=QPushButton('Выбрать папку ранее сохранённого отчёта');layout.addWidget(folder_button)
+        def choose_folder():
+            value=QFileDialog.getExistingDirectory(dlg,'Папка отчёта',str(io.result_dir(self.lab)))
+            if not value:return
+            try:
+                context=json.loads((Path(value)/'report_context.json').read_text(encoding='utf-8'))
+                if context['lab']!=str(self.lab):raise ValueError('Выбрана папка другой лабораторной работы')
+                for key,editor in editors.items():editor.setPlainText(context['config'].get('report_notes',{}).get(key,''))
+                selected_folder[0]=Path(value);folder_button.setText(value)
+            except Exception as exc:QMessageBox.warning(dlg,'Не удалось открыть отчёт',str(exc))
+        folder_button.clicked.connect(choose_folder)
+        group_files=json.loads(str(self.settings.value(f'report/group/{self.lab}','[]')))
+        group_label=QLabel(f'CSV группы: {len(group_files)}');layout.addWidget(group_label)
+        group_button=QPushButton('Выбрать CSV результатов группы (отмена — очистить)');layout.addWidget(group_button)
+        def choose_group():
+            files,_=QFileDialog.getOpenFileNames(dlg,'CSV группы','','CSV (*.csv)')
+            group_files[:]=files;group_label.setText(f'CSV группы: {len(files)}')
+        group_button.clicked.connect(choose_group)
+        tabs=QTabWidget();layout.addWidget(tabs)
+        notes=self.report_config()['report_notes'];editors={}
+        for key,label in [('hypothesis','Предварительный вывод'),('observations','Наблюдения'),
+                          ('conditions','Условия / группа'),('conclusions','Выводы'),
+                          ('answers','Вопросы и ответы'),('sources','Источники')]:
+            editor=QPlainTextEdit();editor.setPlainText(notes.get(key,''));tabs.addTab(editor,label);editors[key]=editor
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);layout.addWidget(buttons)
+        if dlg.exec()!=QDialog.DialogCode.Accepted:return
+        self.settings.setValue(f'report/group/{self.lab}',json.dumps(group_files,ensure_ascii=False))
+        self.settings.setValue(f'report/notes/{self.lab}',json.dumps({k:e.toPlainText() for k,e in editors.items()},ensure_ascii=False))
+        folder=selected_folder[0]
+        if folder is None:
+            selected=QFileDialog.getExistingDirectory(self,'Папка готового отчёта',str(io.result_dir(self.lab)))
+            if not selected:return
+            folder=Path(selected)
+        try:
+            context=json.loads((folder/'report_context.json').read_text(encoding='utf-8'))
+            if context['lab']!=str(self.lab):raise ValueError('Выбрана папка другой лабораторной работы')
+            path=reporting.generate_report(folder,{**context['config'],**self.report_config()},self.lab,context)
+            self.last_report=str(path);self.last_folder=folder
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            self.log_msg('Отчёт обновлён: '+str(path))
+        except Exception as exc:self.error(str(exc))
     def restore(self,widgets):
         for key,w in widgets.items():
             value=self.settings.value(f'lab{self.lab}/{key}',None)
@@ -983,7 +1043,7 @@ class AudacityTab(BaseLab):
         self.codec=QComboBox();self.codec.addItems(list(lab_audacity.ENCODERS))
         f.addRow('Выбранный кодек',self.codec)
         self.bitrates=QLineEdit('320;160;80;40;20');f.addRow('Битрейты, кбит/с',self.bitrates)
-        self.codec_rate=QComboBox();self.codec_rate.addItems(['44100','48000']);f.addRow('Общая частота экспорта, Гц',self.codec_rate)
+        self.codec_rate=QComboBox();self.codec_rate.addItems(['0','44100','48000']);f.addRow('Частота экспорта, Гц (0 — исходная)',self.codec_rate)
         self.ffmpeg_path=QLineEdit('ffmpeg');f.addRow('ffmpeg.exe / PATH',self.ffmpeg_path)
         l.addWidget(QLabel('Каждый битрейт кодируется заново из исходного WAV, не из предыдущего MP3.\n'
                            'Неподдержанные битрейты фиксируются в протоколе, не подменяются.'))
@@ -1293,7 +1353,19 @@ class MainWindow(QMainWindow):
         self.labs=[Lab61Tab(),Lab64Tab(),Lab65Tab(),FFmpegTab(),AudacityTab(),ITU500Tab()]
         for name,lab in zip(('ЛР №61','ЛР №64','ЛР №65','FFmpeg','Audacity','ITU BT.500'),self.labs):
             self.tabs.addTab(lab,name)
-        self.setCentralWidget(self.tabs)
+        panel=QWidget();column=QVBoxLayout(panel)
+        profile=QFormLayout();column.addLayout(profile)
+        settings=QSettings('StudyTools','LabSuite_61_64_65')
+        for key,label in [('student_name','ФИО студента'),('student_group','Группа'),('brigade','Бригада')]:
+            edit=QLineEdit(str(settings.value('report/'+key,'')))
+            edit.textChanged.connect(lambda value,k=key:settings.setValue('report/'+k,value))
+            profile.addRow(label,edit)
+        template=FilePicker('Шаблон отчёта MD',filter_string='Markdown (*.md);;Все файлы (*)')
+        template.set(settings.value('report/report_template',''))
+        template.input.setPlaceholderText('Пусто — встроенный шаблон templates/report.md')
+        template.changed.connect(lambda value:settings.setValue('report/report_template',value))
+        column.addWidget(template);column.addWidget(self.tabs,1)
+        self.setCentralWidget(panel)
         self.statusBar().showMessage('Светлая тема. Средняя кнопка мыши — сброс масштаба; ручное переключение 4/1 окна.')
     def closeEvent(self,event):
         if any(l.worker is not None and l.worker.isRunning() for l in self.labs):

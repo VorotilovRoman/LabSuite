@@ -6,3 +6,4 @@ matplotlib>=3.8
 soundfile>=0.12
 # Для работы с веб-камерой в ЛР64 (необязательно):
 # opencv-python>=4.8
+python-pptx>=1.0,<2

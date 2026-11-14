@@ -237,7 +237,8 @@ def run_experiment(config,progress=lambda s:None,cancel=lambda:False):
                                  'частота_Найквиста_Гц':rate/2,'наблюдения_на_слух':'ЗАПОЛНИТЬ ВРУЧНУ'})
             spec=spectrum(sound_dir/'спектры_ресэмплинг.png',recorded,44100,f'{label}: каскадная передискретизация')
             wav=waveform(sound_dir/'осциллограммы_разность.png',clean,aligned,diff,44100,f'{label}: вычитание при 44,1 кГц')
-            plots.extend([spec,wav]);preview['Ресэмплинг, спектры']=io.read_image(spec)
+            diffspec=spectrum(sound_dir/'спектр_разности_ресэмплинг.png',[('Разность',diff,44100)],44100,f'{label}: спектр разностного сигнала')
+            plots.extend([spec,wav,diffspec]);preview['Ресэмплинг, спектры']=io.read_image(spec)
             preview['Разностный сигнал']=io.read_image(wav)
             protocol.append(f'Ресэмплинг {label}: SNR={metric["SNR_dB"]:.3f} дБ, остаток RMS={metric["разность_dBFS"]:.3f} dBFS; без психоакустического взвешивания')
         if mode in ('all','codec'):
@@ -246,8 +247,9 @@ def run_experiment(config,progress=lambda s:None,cancel=lambda:False):
             codec,ext=ENCODERS[encoder]
             ffmpeg=str(config.get('ffmpeg') or 'ffmpeg')
             if not (shutil.which(ffmpeg) or Path(ffmpeg).is_file()):raise FileNotFoundError('Не найден ffmpeg; задайте путь к ffmpeg.exe')
-            encoding_rate=int(config.get('codec_rate',44100))
+            encoding_rate=int(config.get('codec_rate') or (sr if label=='Музыка' else 44100))
             source=resample(clip,sr,encoding_rate)
+            if source.shape[1]==1:source=np.repeat(source,2,axis=1)
             source_path=save_wav(sound_dir/'codec_эталон.wav',source,encoding_rate)
             rates=config.get('bitrates') or list(BITRATES)
             if isinstance(rates,str):rates=[int(v.strip()) for v in rates.replace(',',';').split(';') if v.strip()]
@@ -272,11 +274,13 @@ def run_experiment(config,progress=lambda s:None,cancel=lambda:False):
                          'фактическая_частота_Гц':audio_info['sample_rate'],
                          'фактические_каналы':audio_info['channels'],
                          'источник_метаданных':audio_info['source'],
-                         'сдвиг_отсчётов':lag,**metrics,'оценка_на_слух':'ЗАПОЛНИТЬ ВРУЧНУ'}
+                         'сдвиг_отсчётов':lag,**metrics,'оценка_на_слух':'','повторная_оценка_на_слух':'','наблюдения':''}
                     rows_codec.append(row)
                     spec=spectrum(sound_dir/f'спектры_{encoder}_{bitrate}.png',
                                   [('Эталон',source,encoding_rate),(f'{encoder} {bitrate}k',decoded,encoding_rate),('Разность',diff,encoding_rate)],encoding_rate,
                                   f'{label}: {encoder} {bitrate} кбит/с')
+                    plots.append(waveform(sound_dir/f'осциллограммы_{encoder}_{bitrate}.png',source,decoded,diff,encoding_rate,f'{label}: {encoder} {bitrate} кбит/с'))
+                    save_wav(sound_dir/f'декодировано_{encoder}_{bitrate}.wav',decoded,encoding_rate)
                     plots.append(spec);preview['Спектры сжатия']=io.read_image(spec)
                     progress(f'{label}: {encoder} задано {bitrate} кбит/с, фактически {audio_info["bitrate_kbps"]} кбит/с; SNR={metrics["SNR_dB"]:.2f} дБ, сдвиг {lag} отсчётов')
                     protocol.append(f'{label} | {encoder} | задано {bitrate} кбит/с | поток {audio_info["bitrate_kbps"]} кбит/с | фактическая частота {audio_info["sample_rate"]} Гц | SNR {metrics["SNR_dB"]:.2f} дБ | задержка {lag} отсчётов')
