@@ -61,6 +61,6 @@ def manual_vote(config,progress=lambda s:None,cancel=lambda:False):
     from . import lab_itu500
     if cancel():raise InterruptedError('Остановлено')
     if not config.get('confirmed'):raise ValueError('Подтвердите, что наблюдатель уже посмотрел изображения')
-    lab_itu500.record_vote(config,config['observer'],int(config['score']),source='ручной ввод после показа',late=True)
+    lab_itu500.record_vote(config,config['observer'],config['score'],source='ручной ввод после показа',late=None)
     progress('Ручная оценка сохранена с отметкой о неконтролируемом времени показа')
-    return lab_itu500.statistics_only(config,progress,cancel)
+    return lab_itu500.run_all(config,progress,cancel)

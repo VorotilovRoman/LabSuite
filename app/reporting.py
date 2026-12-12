@@ -122,7 +122,7 @@ def generate_report(folder, config, lab, result=None):
     if not isinstance(notes,dict) or any(not isinstance(v,str) for v in notes.values()):
         raise ValueError('Заметки отчёта должны быть JSON-объектом с текстовыми значениями')
     manual = lambda key: notes.get(key, '').strip() or '_Заполнить студенту после выполнения соответствующего этапа._'
-    files = sorted(p for p in root.rglob('*') if p.is_file() and p.name not in ('ОТЧЕТ.md', 'ОТЧЕТ.html', 'report_context.json'))
+    files = sorted(p for p in root.rglob('*') if p.is_file() and p.name not in ('ОТЧЕТ.docx', 'ОТЧЕТ.md', 'ОТЧЕТ.html', 'report_context.json'))
     artifacts = []
     for p in files:
         if p.suffix.lower() == '.csv':
@@ -156,6 +156,10 @@ def generate_report(folder, config, lab, result=None):
                    'Статусы ошибок и неподдержанные режимы приведены в таблицах и протоколе. Это перечень файлов, а не подтверждение полноты задания.'
     }
     fields.update({key: manual(key) for key in ('hypothesis', 'conclusions', 'observations', 'conditions', 'answers', 'sources')})
+    dsis = None
+    if code == 'ITU500':
+        from .dsis_report import report_data, export_word
+        dsis = report_data(root, fields, notes, text)
     fields['body'] = '\n\n'.join([
         '## 1. Цель и задачи\n\n' + goal + '\n\n' + fields['tasks'],
         '## 2. Предварительный вывод\n\n' + fields['hypothesis'],
@@ -177,6 +181,8 @@ def generate_report(folder, config, lab, result=None):
     (root / 'report_context.json').write_text(json.dumps(context, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
     from .report_html import export_html
     export_html(target)
+    if dsis:
+        export_word(root, fields, dsis)
     return target
 
 

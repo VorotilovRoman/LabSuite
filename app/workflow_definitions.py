@@ -1,5 +1,5 @@
 """Visible fields and exact configuration of each guided operation."""
-from PySide6.QtWidgets import QComboBox,QPushButton,QCheckBox,QSpinBox
+from PySide6.QtWidgets import QLineEdit,QComboBox,QPushButton,QCheckBox,QSpinBox
 from . import lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500,manual_ops
 from . import workflow_actions as actions
 from .workflow import numbers
@@ -173,25 +173,33 @@ def define_operations(w):
         f('distortion','Как создать тест',when=lambda:not v('tested'))
         f('radius','Радиус размытия',when=lambda:not v('tested') and v('distortion')=='Gaussian blur')
         f('quality','Качество JPEG, 1–100',when=lambda:not v('tested') and v('distortion')=='JPEG')
-        f('observer','Код наблюдателя',True)
+        f('observer','Код одногруппника (кроме автора)',True)
+        conditions=('origin','display','distance','lighting','deviations')
+        for key,label in zip(conditions,('Сцена и источник эталона','Монитор, разрешение и масштаб',
+                                        'Расстояние до экрана (с единицами)','Освещение',
+                                        'Обработка готового файла, отклонения и замечания')):
+            f(key,label,widget=QLineEdit(w))
         def common():
-            cfg={'reference':v('reference')}
+            cfg={'reference':v('reference'),**{k:v(k) for k in conditions}}
             if v('tested'):cfg['tested']=v('tested')
             else:
                 cfg['distortion']=v('distortion')
                 cfg['radius' if v('distortion')=='Gaussian blur' else 'quality']=v('radius') if v('distortion')=='Gaussian blur' else v('quality')
             return cfg
         inputs=('reference','tested');params=('distortion','radius','quality')
-        add('full','Подготовить материалы и отчёт DSIS','Создаёт тестовую пару и презентацию, использует уже собранные голоса этой пары. Если голосов нет, отчёт остаётся подготовкой эксперимента. Затем выберите показ наблюдателю.',inputs,params,lab_itu500.run_all,common,'Эталон, тест, разность, PPTX, статистика и отчёт.')
+        add('full','Подготовить презентацию и отчёт DSIS','Создаёт тестовую пару и презентацию, использует уже собранные голоса этой пары. Если голосов нет, отчёт остаётся подготовкой эксперимента. Затем выберите показ наблюдателю.',inputs,params+conditions,lab_itu500.run_all,common,'Эталон, тест, разность, PPTX, статистика и отчёт.')
         add('prepare','Только подготовить пару изображений','Создаёт изменённый файл или загружает явно выбранную тестовую версию.',inputs,params,lab_itu500.single,common,'Эталон, тест и разность для проверки перед показом.')
-        add('present','Провести показ одному наблюдателю','Введите уникальный код. Откроется полноэкранный DSIS: 10/3/10/11 секунд. Балл выставляет участник. Повторите минимум с тремя одногруппниками.',inputs+('observer',),params,'dsis',lambda:{**common(),'observer':v('observer')},'Реальный голос в общем журнале этой пары и обновлённая статистика.')
-        score=QComboBox();score.addItems(['5','4','3','2','1']);f('score','Фактическая оценка наблюдателя',widget=score)
+        add('present','Провести показ одному наблюдателю','Введите уникальный код. Откроется полноэкранный DSIS: 10/3/10/11 секунд. Балл выставляет участник. Повторите минимум с тремя одногруппниками.',inputs+('observer',),params+conditions,'dsis',lambda:{**common(),'observer':v('observer')},'Реальный голос в общем журнале этой пары и обновлённый полный отчёт.')
+        score=QComboBox();score.addItem('Выберите балл…')
+        for grade,label in lab_itu500.SCALE.items():score.addItem(f'{grade} — {label}',grade)
+        f('score','Фактическая оценка наблюдателя',widget=score)
         confirmed=QCheckBox('Просмотр уже проведён');f('confirmed','Подтверждаю, что просмотр проведён',widget=confirmed)
         def vote():
+            if v('score') not in lab_itu500.SCALE:raise ValueError('Выберите фактическую оценку')
             if not v('confirmed'):raise ValueError('Подтвердите, что наблюдатель уже посмотрел эту пару')
             return {**common(),'observer':v('observer'),'score':int(v('score')),'confirmed':True}
         add('manual_vote','Внести оценку после внешнего показа','Только реальная оценка после проведённого просмотра. Запись будет отмечена как ручная; время предъявления программа не контролирует.',
-            inputs+('observer',),params+('score','confirmed'),actions.manual_vote,vote,'Голос в журнале этой пары и обновлённая статистика.')
+            inputs+('observer',),('score','confirmed')+params+conditions,actions.manual_vote,vote,'Голос в журнале этой пары и обновлённый полный отчёт.')
         add('stats','Пересчитать статистику собранных голосов','Новые голоса не добавляются; расчёт относится только к выбранной паре изображений.',inputs,params,lab_itu500.statistics_only,common,'CSV/JSON среднего, разброса и доверительных интервалов.')
 
     # Human-readable labels retain stable enum values in item data.

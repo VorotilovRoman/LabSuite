@@ -122,7 +122,7 @@ class Workflows(unittest.TestCase):
                     if lab=='ITU500':
                         self.assertEqual(result['metrics']['наблюдателей'],3)
                         with zipfile.ZipFile(Path(result['folder'])/'DSIS_I.pptx') as z:
-                            for i,ms in enumerate([10000,3000,10000,11000],1):
+                            for i,ms in enumerate([10000,3000,10000,11000],2):
                                 self.assertIn(f'advTm="{ms}"',z.read(f'ppt/slides/slide{i}.xml').decode())
                     if lab=='FFmpeg':
                         from app.external_ops import read_csv

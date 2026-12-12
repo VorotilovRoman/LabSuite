@@ -443,7 +443,7 @@ class BaseLab(QWidget):
             if result.get('bicubic') and hasattr(self,'bicubic'):self.bicubic.set(result['bicubic'])
         self.log_msg('Файлы сохранены. Откройте «Предпросмотр отчёта / выводы».')
         self.result_ready.emit(result)
-        if self.last_report and result.get('operation','').endswith('.run_all'):
+        if self.lab!='ITU500' and self.last_report and result.get('operation','').endswith('.run_all'):
             self.report_dialog()
     def error(self,msg):
         self.operation_failed.emit(msg)
@@ -1117,7 +1117,7 @@ class TimedDSIS(QDialog):
         layout=QVBoxLayout(self)
         self.hint=QLabel('DSIS, вариант I.\n'
             'Эталон 10 с → серый экран 3 с → тест 10 с → голосование 11 с.\n'
-            'После просмотра нажмите одну из пяти кнопок на экране.')
+            '5 — незаметно · 4 — заметно, но не раздражает · 3 — слегка раздражает\n2 — раздражает · 1 — очень раздражает. После просмотра нажмите кнопку или цифру.')
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet('background: #eeeeee; color: #141414; padding: 18px; font-size: 17px;')
@@ -1131,6 +1131,7 @@ class TimedDSIS(QDialog):
                 2:'2\nРаздражает',1:'1\nОчень раздражает'}
         for grade in range(5,0,-1):
             button=QPushButton(labels[grade])
+            button.setAutoDefault(False)
             button.setToolTip(lab_itu500.SCALE[grade])
             button.setMinimumSize(110,92)
             button.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
@@ -1150,6 +1151,7 @@ class TimedDSIS(QDialog):
         self.skip_button.clicked.connect(self.reject);self.skip_button.hide()
         layout.addWidget(self.skip_button)
         self.timer=QTimer(self);self.timer.setSingleShot(True)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.advance)
         self.clock=QTimer(self);self.clock.setInterval(250)
         self.clock.timeout.connect(self.update_countdown)
@@ -1168,16 +1170,16 @@ class TimedDSIS(QDialog):
         else:self.canvas.setPixmap(pm.scaled(self.canvas.size(),Qt.AspectRatioMode.KeepAspectRatio,
                                             Qt.TransformationMode.SmoothTransformation))
     def begin(self):
-        self.start_button.hide();self.hint.hide();self.step=0;self.advance()
+        self.start_button.hide();self.hint.hide();self.layout().activate();self.step=0;self.advance()
     def advance(self):
         if self.step==0:
-            self.setStyleSheet('QDialog { background: #101010; }')
+            self.setStyleSheet('QDialog { background: #808080; }')
             self._picture(self.reference);self.timer.start(10000)
         elif self.step==1:
             self.setStyleSheet('QDialog { background: #808080; }')
             self._picture(None);self.timer.start(3000)
         elif self.step==2:
-            self.setStyleSheet('QDialog { background: #101010; }')
+            self.setStyleSheet('QDialog { background: #808080; }')
             self._picture(self.test);self.timer.start(10000)
         elif self.step==3:
             self.setStyleSheet('QDialog { background: #808080; }')
@@ -1186,7 +1188,7 @@ class TimedDSIS(QDialog):
             self.hint.show();self.buttons.show()
             self.vote_started=time.monotonic()
             self.clock.start();self.timer.start(11000)
-            self.vote_buttons[5].setFocus(Qt.FocusReason.OtherFocusReason)
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
         else:
             self.clock.stop();self.remaining.clear()
             if self.score is not None:self.accept()
@@ -1201,7 +1203,7 @@ class TimedDSIS(QDialog):
         if self.step==4 and not self.expired:
             self.remaining.setText(f'Время для оценки: {max(0.,11-(time.monotonic()-self.vote_started)):.1f} с')
     def vote(self,value):
-        if self.step!=4:return
+        if self.step!=4 or self.score is not None:return
         self.score=int(value)
         self.late=self.expired or time.monotonic()-self.vote_started>11.
         self.buttons.hide()

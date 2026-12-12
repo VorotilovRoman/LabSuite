@@ -107,6 +107,33 @@ class LabWorkspace(QWidget):
         self.rating_button=QPushButton('Внести оценки');self.rating_button.clicked.connect(self.edit_ratings);row.addWidget(self.rating_button)
         self.existing_button=QPushButton('Открыть ранее сохранённый отчёт…');self.existing_button.clicked.connect(controller.report_dialog);right_layout.addWidget(self.existing_button)
         for button in (self.report_button,self.folder_button,self.rating_button):button.setEnabled(False)
+        if controller.lab=='ITU500':
+            self.rating_button.hide()
+            self.session=QWidget()
+            panel=QVBoxLayout(self.session)
+            self.progress_text=QLabel()
+            self.progress_text.setWordWrap(True)
+            panel.addWidget(self.progress_text)
+            shortcuts=QHBoxLayout()
+            panel.addLayout(shortcuts)
+            for key,title in [('full','Материалы и отчёт'),('present','Новый показ'),('manual_vote','Ввод после F5')]:
+                button=QPushButton(title)
+                button.clicked.connect(lambda checked=False,k=key:self.select_operation(k))
+                shortcuts.addWidget(button)
+            self.log_table=QTreeWidget()
+            self.log_table.setHeaderLabels(['Код','Балл','Время записи','Способ','Интервал 11 с'])
+            for col,width in enumerate([70,60,165,180]):self.log_table.setColumnWidth(col,width)
+            panel.addWidget(self.log_table)
+            self.result_tabs.addTab(self.session,'Журнал DSIS')
+            self.ppt_button=QPushButton('Открыть PPTX')
+            self.ppt_button.setEnabled(False)
+            self.ppt_button.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.ppt_path))))
+            row.addWidget(self.ppt_button)
+            self.word_button=QPushButton('Открыть Word')
+            self.word_button.setEnabled(False)
+            self.word_button.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.word_path))))
+            row.addWidget(self.word_button)
+            self.progress_text.setText('Подготовьте материалы, затем проведите показ минимум трём одногруппникам.')
         split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([430,850])
         controller.view_mode.setCurrentIndex(int(controller.settings.value(f'workflow/view/{controller.lab}',1)))
         controller.view_mode.setEnabled(False);controller.single_source.setEnabled(False)
@@ -126,12 +153,14 @@ class LabWorkspace(QWidget):
         self.controller.settings.setValue(prefix+'operation',self.operation.key)
         self.controller.settings.setValue(f'workflow/view/{self.controller.lab}',self.controller.view_mode.currentIndex())
         for key,field in self.fields.items():
+            if self.controller.lab=="ITU500" and key in ("observer","score","confirmed"):continue
             if isinstance(field.widget,QPushButton):continue
             self.controller.settings.setValue(prefix+'fields/'+key,self.value(key))
 
     def restore_controls(self):
         prefix=f'workflow/{self.controller.lab}/'
         for key,field in self.fields.items():
+            if self.controller.lab=="ITU500" and key in ("observer","score","confirmed"):continue
             value=self.controller.settings.value(prefix+'fields/'+key,None)
             if value is None or isinstance(field.widget,QPushButton):continue
             widget=field.widget
@@ -212,6 +241,18 @@ class LabWorkspace(QWidget):
 
     def changed(self,*_,mark_stale=True):
         if self._building:return
+        if hasattr(self,'session'):
+            signature=tuple(self.value(k) for k in ('reference','tested','distortion','radius','quality'))+(self.output.text(),)
+            if signature!=getattr(self,'pair_signature',None):
+                self.pair_signature=signature
+                self.log_table.clear()
+                self.progress_text.setText('Подготовьте материалы или пересчитайте статистику, чтобы загрузить журнал этой пары.')
+                self.ppt_button.setEnabled(False)
+                self.word_button.setEnabled(False)
+                self.fields['confirmed'].widget.setChecked(False)
+                self.fields['score'].widget.setCurrentIndex(0)
+            if self.sender() in (self.controller.observer,self.fields['score'].widget):
+                self.fields['confirmed'].widget.setChecked(False)
         for form,keys in ((self.input_form,self.operation.inputs),(self.param_form,self.operation.parameters)):
             for index,key in enumerate(keys):form.setRowVisible(index,self.active(key))
         inputs=[str(self.value(key)) for key in self.operation.inputs if self.active(key) and self.fields[key].file and self.value(key)]
@@ -221,6 +262,9 @@ class LabWorkspace(QWidget):
         except (ValueError,TypeError,KeyError) as exc:message=str(exc);valid=False
         self.validation.setText(message);self.run_button.setEnabled(valid and not self.busy)
         self.run_button.setText('Выполняется…' if self.busy else ('Запустить полную работу' if self.operation.key=='full' else 'Запустить операцию'))
+        if hasattr(self,'session') and not self.busy:
+            self.run_button.setText({'present':'Начать полноэкранный показ','manual_vote':'Сохранить балл и обновить отчёт',
+                                     'full':'Создать PPTX и отчёт','prepare':'Сравнить изображения','stats':'Пересчитать статистику'}[self.operation.key])
         self.run_button.setToolTip(self.operation.title)
         self.update_file_action()
         if self.last_result and mark_stale:self.result_status.setText('Настройки изменены. Ниже показан предыдущий результат; для новых данных нажмите «Запустить».')
@@ -252,6 +296,9 @@ class LabWorkspace(QWidget):
         except Exception as exc:self.validation.setText(str(exc));self.run_button.setEnabled(False)
 
     def set_busy(self,busy):
+        if hasattr(self,"session"):
+            self.session.setEnabled(not busy)
+            if busy:self.word_button.setEnabled(False)
         self.busy=busy;self.operation_select.setEnabled(not busy);self.form_panel.setEnabled(not busy)
         self.stop_button.setEnabled(busy);self.run_button.setEnabled(False if busy else self.run_button.isEnabled())
         if busy:
@@ -283,6 +330,33 @@ class LabWorkspace(QWidget):
         self.controller.single_source.setEnabled(has_images and self.controller.view_mode.currentIndex()==1)
         if result.get('images') or result.get('preview'):self.result_tabs.setCurrentIndex(0)
         else:self.result_tabs.setCurrentIndex(2)
+        if hasattr(self,'session') and 'dsis_rows' in result:
+            self.log_table.clear()
+            rows=result['dsis_rows']
+            for r in rows:
+                flag=r['вне_интервала_11с']
+                self.log_table.addTopLevelItem(QTreeWidgetItem([r['наблюдатель'],str(r['оценка_DSIS']),
+                    r.get('дата_время',''),r.get('способ_голосования',''),
+                    'Поздно' if flag is True else 'Вовремя' if flag is False else 'Не проверен']))
+            n=len(rows)
+            status=f'Осталось собрать {3-n}' if n<3 else 'Минимум по числу ответов набран'
+            self.progress_text.setText(f"Пара {result['pair']}  ·  Ответов {n}  ·  {status}. В выборке должны быть только одногруппники, кроме автора.")
+            self.ppt_path=Path(self.output.text())/'полный отчет'/result['pair']/'DSIS_I.pptx'
+            self.ppt_button.setEnabled(self.ppt_path.is_file())
+            self.word_path=self.ppt_path.with_name('ОТЧЕТ.docx')
+            self.word_button.setEnabled(self.word_path.is_file() and self.operation.key!='stats')
+            used={r['наблюдатель'].casefold() for r in rows}
+            next_code=next(f'Н{i}' for i in range(1,n+2) if f'н{i}' not in used)
+            if self.operation.key in ('manual_vote','present'):
+                self.fields['confirmed'].widget.setChecked(False)
+                self.fields['score'].widget.setCurrentIndex(0)
+                self.controller.observer.setText(next_code)
+                self.result_status.setText('Оценка сохранена. Отчёт обновлён. Проверьте код следующего участника.')
+            elif not self.controller.observer.text() or self.controller.observer.text().casefold() in used:
+                self.controller.observer.blockSignals(True)
+                self.controller.observer.setText(next_code)
+                self.controller.observer.blockSignals(False)
+            self.result_tabs.setCurrentWidget(self.session)
         self.changed(mark_stale=False)
 
     def failed(self,message):self.result_status.setText('Операция не завершена: '+message.split('\n')[0])
@@ -341,8 +415,9 @@ class LabWorkspace(QWidget):
     def present(self,cfg):
         from .ui import TimedDSIS
         ref,test,_=lab_itu500.stimuli(cfg)
+        cfg['shown_pair']=lab_itu500.pair_id(ref,test)
+        lab_itu500.check_observer({**cfg,**self.controller.report_config()},cfg['observer'],cfg['shown_pair'])
         dialog=TimedDSIS(ref,test,self);dialog.showFullScreen()
         if dialog.exec()==dialog.DialogCode.Accepted and dialog.score is not None:
             lab_itu500.record_vote(cfg,cfg['observer'],dialog.score,late=dialog.late)
-            self.controller.observer.clear()
-            self.controller.start(lab_itu500.statistics_only,cfg)
+            self.controller.start(lab_itu500.run_all,cfg)
