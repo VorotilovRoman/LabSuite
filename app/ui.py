@@ -443,7 +443,13 @@ class BaseLab(QWidget):
             if result.get('bicubic') and hasattr(self,'bicubic'):self.bicubic.set(result['bicubic'])
         self.log_msg('Файлы сохранены. Откройте «Предпросмотр отчёта / выводы».')
         self.result_ready.emit(result)
-        if self.lab!='ITU500' and self.last_report and result.get('operation','').endswith('.run_all'):
+        if self.lab=='ITU500':
+            # A pause can already have three valid votes. Wait for the entire roster.
+            total=result.get('cycle_size')
+            show_report=bool(total) and len(result.get('dsis_rows',[]))==total
+        else:
+            show_report=result.get('operation','').endswith('.run_all')
+        if self.last_report and show_report:
             self.report_dialog()
     def error(self,msg):
         self.operation_failed.emit(msg)

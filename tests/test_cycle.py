@@ -41,6 +41,9 @@ class GroupCycle(unittest.TestCase):
         worker=self.page.controller.worker
         if worker and worker.isRunning():
             worker.wait(30000)
+        window=getattr(self.page.controller,'report_window',None)
+        if window is not None:
+            window.close()
         self.page.close()
 
     def wait(self):
@@ -80,15 +83,22 @@ class GroupCycle(unittest.TestCase):
             report=Path(p.last_result['report'])
             self.assertIn('Цикл не завершён',report.read_text())
             self.assertIn('3 из 4',p.result_status.text())
+            self.assertIsNone(getattr(p.controller,'report_window',None))
             cycle._run(p)
             self.wait()
             self.assertEqual(observed[1],('Автор','МСИ','Анна\nБорис\nВера\nГлеб'))
             self.assertIn('Цикл завершён',report.read_text())
             self.assertIn('4 из 4',p.result_status.text())
+            preview=p.controller.report_window
+            self.assertTrue(preview.isVisible())
+            self.assertEqual(preview.report,report)
+            self.assertEqual(preview.preview.status['missing'],[])
+            preview.close()
             doc=Document(report.with_suffix('.docx'))
             self.assertIn('Цикл завершён',' '.join(x.text for x in doc.paragraphs))
             cycle._run(p)
             self.wait()
+            self.assertTrue(p.controller.report_window.isVisible())
         self.assertEqual(shown,['Анна','Борис','Вера','Глеб','Глеб'])
         self.assertEqual(len(lab.journal(p.configuration())),4)
         self.assertAlmostEqual(p.last_result['metrics']['среднее_DSIS'],3.5)
@@ -145,4 +155,5 @@ class GroupCycle(unittest.TestCase):
             timer.stop()
             self.wait()
         self.assertEqual(launch.call_count,3)
+        self.assertTrue(p.controller.report_window.isVisible())
         self.assertTrue(all(r['вне_интервала_11с']=='не проверено' for r in p.last_result['dsis_rows']))
