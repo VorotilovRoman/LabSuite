@@ -49,6 +49,77 @@ class GuidedWorkflow(unittest.TestCase):
         self.assertFalse(page.busy)
         self.assertEqual(page.errors,[])
 
+    def test_every_tab_separates_manual_and_full_operations(self):
+        for lab in (61,64,65,'FFmpeg','Audacity','ITU500'):
+            with self.subTest(lab=lab):
+                p=self.page(lab)
+                self.assertTrue(p.auto_mode.isChecked())
+                self.assertEqual(p.operation.key,'full')
+                self.assertTrue(p.operation_select.isHidden())
+                self.assertTrue(p.stop_button.isHidden())
+                self.assertTrue(p.report_button.isHidden())
+                self.assertFalse(p.guide.plan.isHidden())
+                self.assertEqual(p.operation_select.findData('full'),-1)
+                p.manual_mode.click()
+                self.assertFalse(p.operation_select.isHidden())
+                self.assertTrue(p.guide.plan.isHidden())
+                self.assertEqual(p.operation_select.count(),len(p.operations)-1)
+                for i in range(p.operation_select.count()):
+                    p.operation_select.setCurrentIndex(i)
+                    self.assertEqual(p.operation.key,p.operation_select.itemData(i))
+                    self.assertEqual(p.guide.title.text(),p.operation.title)
+                    self.assertTrue(p.operation.key!='full')
+                    for key in p.operation.inputs+p.operation.parameters:
+                        self.assertEqual(p.fields[key].widget.isHidden(),not p.active(key),key)
+                last=p.operation.key
+                p.auto_mode.click()
+                self.assertEqual(p.operation.key,'full')
+                self.assertTrue(p.operation_select.isHidden())
+                self.assertTrue(p.param_box.isHidden())
+                p.more.click()
+                self.assertFalse(p.param_box.isHidden())
+                p.manual_mode.click()
+                self.assertEqual(p.operation.key,last)
+                self.assertIsNone(p.controller.worker)
+
+    def test_auto_dispatch_and_mode_lock(self):
+        from unittest.mock import patch
+        from app import lab61,lab64,lab65,lab_ffmpeg,lab_audacity
+        for lab,backend in [(61,lab61),(64,lab64),(65,lab65),('FFmpeg',lab_ffmpeg),('Audacity',lab_audacity)]:
+            with self.subTest(lab=lab):
+                p=self.page(lab)
+                for k in p.operation.inputs:
+                    if p.active(k) and p.fields[k].file:p.fields[k].widget.set(self.image)
+                self.assertTrue(p.run_button.isEnabled(),p.validation.text())
+                with patch.object(p.controller,'start') as start:
+                    p.run_button.click()
+                    self.assertIs(start.call_args.args[0],backend.run_all)
+                    np.testing.assert_equal(start.call_args.args[1],p.configuration())
+                p.set_busy(True)
+                self.assertFalse(p.manual_mode.isEnabled())
+                self.assertFalse(p.run_button.isEnabled())
+                self.assertFalse(p.stop_button.isHidden())
+                p.set_busy(False)
+                self.assertTrue(p.stop_button.isHidden())
+                self.assertTrue(p.manual_mode.isEnabled())
+
+    def test_manual_ratings_refresh_saved_report(self):
+        from unittest.mock import patch
+        from app import reporting,external_ops as io
+        p=self.page(61)
+        folder=self.root/'scores'
+        io.write_csv(folder/'answers.csv',[{'опыт':'Первый','оценка_качества':''}])
+        report=reporting.generate_report(folder,{},61)
+        p.completed({'folder':str(folder),'report':str(report)})
+        self.assertFalse(p.rating_button.isHidden())
+        def enter_score(editor):
+            editor.table.item(0,1).setText('4')
+            editor._save()
+        with patch.object(ui.RatingEditor,'exec',enter_score):
+            p.rating_button.click()
+        self.assertIn('| Первый | 4 |',report.read_text())
+        self.assertIn('Первый',report.with_suffix('.html').read_text())
+
     def test_standard_quantisation_can_be_restored_without_running(self):
         p=self.page(61);c=p.controller;p.select_operation('single')
         c.qy[:]=100;p.fields['reset_q'].widget.click()
@@ -150,6 +221,8 @@ class GuidedWorkflow(unittest.TestCase):
 
     def test_dsis_defaults_and_custom_conditions(self):
         p=self.page('ITU500')
+        self.assertEqual(p.operation.key,'full')
+        p.manual_mode.click()
         self.assertEqual(p.operation.key,'present')
         p.controller.reference.set(self.image)
         cfg=p.configuration()
@@ -173,6 +246,7 @@ class GuidedWorkflow(unittest.TestCase):
         from app import lab_itu500
         p=self.page('ITU500')
         p.controller.reference.set(self.image)
+        p.manual_mode.click()
         steps=[]
         def evaluate():
             dialog=p.findChild(ui.TimedDSIS)
@@ -189,7 +263,7 @@ class GuidedWorkflow(unittest.TestCase):
         first=p.session_folder
         report=p.word_path
         self.assertTrue(report.exists())
-        p.close_session.click()
+        p.close_session.trigger()
         self.assertTrue(report.exists())
         self.assertFalse(p.controller.reference.path())
         self.assertIsNone(p.last_result)
@@ -203,12 +277,12 @@ class GuidedWorkflow(unittest.TestCase):
         self.assertEqual(lab_itu500.journal(p.configuration()),[])
         second=p.session_folder
         with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.No):
-            p.delete_session.click()
+            p.delete_session.trigger()
         self.assertTrue(second.exists())
         with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
              patch.object(QMessageBox,'warning') as warning, \
              patch('app.dsis_session.QFile') as file:
-            p.delete_session.click()
+            p.delete_session.trigger()
             warning.assert_not_called()
             file.assert_called_once_with(str(second))
             file.return_value.moveToTrash.assert_called_once()

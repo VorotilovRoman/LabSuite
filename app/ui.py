@@ -194,18 +194,20 @@ class BatchWorker(QThread):
 class RatingEditor(QDialog):
     """Редактирование реальных субъективных оценок ПОСЛЕ просмотра сохранённых PNG."""
     def __init__(self,root,parent=None):
-        super().__init__(parent);self.root=Path(root)
-        self.setWindowTitle('Субъективные оценки для отчёта (1–5)');self.resize(1000,690)
+        super().__init__(parent);self.root=Path(root);self.saved=False
+        self.setWindowTitle('Оценки для отчёта');self.resize(960,600)
         lay=QVBoxLayout(self)
-        lay.addWidget(QLabel('Баллы выставляются наблюдателем, а не автоматически из PSNR. '
-                             'После изменения сохраняется выбранная CSV. Обновите MD через «Отчёт MD / выводы».'))
+        lay.addWidget(QLabel('Введите полученные баллы от 1 до 5. Перед сменой таблицы сохраните изменения.'))
         self.options=QComboBox();self.files=sorted(self.root.rglob('*.csv'))
-        self.files=[f for f in self.files if any('оценка' in k for k in (io.read_csv(f)[0] if io.read_csv(f) else {}))]
+        editable={'оценка_качества','оценка_искажений','оценка_на_слух','повторная_оценка_на_слух'}
+        self.files=[f for f in self.files if editable.intersection(next(iter(io.read_csv(f)),{}))]
         for f in self.files:self.options.addItem(f.name)
         lay.addWidget(self.options)
         self.table=QTableWidget();self.table.setAlternatingRowColors(True);lay.addWidget(self.table,1)
         self.options.currentIndexChanged.connect(self._load)
         btns=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Close)
+        btns.button(QDialogButtonBox.StandardButton.Save).setText('Сохранить таблицу')
+        btns.button(QDialogButtonBox.StandardButton.Close).setText('Закрыть')
         btns.button(QDialogButtonBox.StandardButton.Save).clicked.connect(self._save)
         btns.rejected.connect(self.reject);lay.addWidget(btns)
         if self.files:self._load(0)
@@ -241,7 +243,8 @@ class RatingEditor(QDialog):
             io.subject_rating_plot(self.files[idx].parent.parent,self.files[idx].name)
         if 'множитель' in self.cols:
             io.subject_rating_plot(self.files[idx].parent.parent,self.files[idx].name,x='множитель')
-        QMessageBox.information(self,'Сохранено','Оценки сохранены в CSV. Графики ручных оценок обновлены, когда имеются численные данные.')
+        self.saved=True
+        self.setWindowTitle('Оценки сохранены · '+self.files[idx].name)
 
 
 class BaseLab(QWidget):
@@ -267,15 +270,15 @@ class BaseLab(QWidget):
         preview_layout=QVBoxLayout(preview_container)
         preview_layout.setContentsMargins(0,0,0,0)
         controls=QHBoxLayout()
-        controls.addWidget(QLabel('Режим просмотра:'))
+        controls.addWidget(QLabel('Вид'))
         self.view_mode=QComboBox()
-        self.view_mode.addItems(['4 окна (2×2)','1 окно (увеличенное)'])
+        self.view_mode.addItems(['4 окна','1 окно'])
         controls.addWidget(self.view_mode)
-        controls.addWidget(QLabel('Показать в одном окне:'))
+
         self.single_source=QComboBox()
         self.single_source.addItems(['Сравнение (объединённое)', 'Окно 1', 'Окно 2', 'Окно 3', 'Окно 4'])
         controls.addWidget(self.single_source)
-        self.single_source.setEnabled(False)
+        self.single_source.setEnabled(False);self.single_source.hide()
         controls.addStretch(1)
         preview_layout.addLayout(controls)
         self.viewer_stack=QStackedWidget()
@@ -367,6 +370,7 @@ class BaseLab(QWidget):
         self._refresh_single()
     def _set_view_mode(self,index):
         self.viewer_stack.setCurrentIndex(index)
+        self.single_source.setVisible(index==1)
         self.single_source.setEnabled(index==1)
         if index==1:self._refresh_single()
     def _refresh_single(self,*args):
@@ -441,7 +445,7 @@ class BaseLab(QWidget):
                     getattr(self,widget_name).set(result[key])
             if result.get('nearest') and hasattr(self,'nearest'):self.nearest.set(result['nearest'])
             if result.get('bicubic') and hasattr(self,'bicubic'):self.bicubic.set(result['bicubic'])
-        self.log_msg('Файлы сохранены. Откройте «Предпросмотр отчёта / выводы».')
+        self.log_msg('Файлы сохранены.')
         self.result_ready.emit(result)
         if self.lab=='ITU500':
             # A pause can already have three valid votes. Wait for the entire roster.
@@ -1352,17 +1356,29 @@ def install_light_palette(app):
 
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__();self.setWindowTitle('Лабораторный комплекс — 61 / 64 / 65 / FFmpeg / Audacity / ITU BT.500')
-        self.resize(1530,900);self.setMinimumSize(1080,680)
-        self.tabs=QTabWidget()
+        super().__init__();self.setWindowTitle('LabSuite · Лабораторные работы')
+        self.resize(1360,820);self.setMinimumSize(1000,620)
+        self.tabs=QTabWidget();self.tabs.setObjectName('labs')
         self.labs=[Lab61Tab(),Lab64Tab(),Lab65Tab(),FFmpegTab(),AudacityTab(),ITU500Tab()]
         from .workflow import LabWorkspace
         self.workspaces=[LabWorkspace(lab) for lab in self.labs]
-        for name,page in zip(('ЛР 61 · JPEG','ЛР 64 · Преобразования','ЛР 65 · Фильтры','FFmpeg · Видео','Звук','ITU · Оценка зрителей'),self.workspaces):
+        for name,page in zip(('ЛР 61 · JPEG','ЛР 64 · Преобразования','ЛР 65 · Фильтры','ЛР 1 · Видео','ЛР 2 · Звук','ЛР 3 · Оценка DSIS'),self.workspaces):
             self.tabs.addTab(page,name)
             page.transfer_requested.connect(lambda path,source=page:self.transfer_result(source,path))
         panel=QWidget();column=QVBoxLayout(panel)
-        profile=QHBoxLayout();column.addLayout(profile)
+        top=QHBoxLayout();column.addLayout(top)
+        brand=QLabel('LabSuite');brand.setObjectName('brand')
+        top.addWidget(brand);top.addStretch()
+        self.profile_summary=QLabel();self.profile_summary.setObjectName('muted')
+        top.addWidget(self.profile_summary)
+        self.profile_button=QPushButton('Данные отчёта')
+        self.profile_button.setObjectName('profile')
+        self.profile_button.setCheckable(True);top.addWidget(self.profile_button)
+        self.profile_panel=QWidget();column.addWidget(self.profile_panel)
+        options=QVBoxLayout(self.profile_panel);options.setContentsMargins(0,4,0,4)
+        profile=QHBoxLayout();options.addLayout(profile)
+        self.profile_button.toggled.connect(self.profile_panel.setVisible)
+        self.profile_panel.hide()
         settings=QSettings('StudyTools','LabSuite_61_64_65')
         self.profile_fields={}
         for key,label in [('student_name','ФИО студента'),('student_group','Группа'),('brigade','Бригада')]:
@@ -1372,7 +1388,13 @@ class MainWindow(QMainWindow):
             edit.setPlaceholderText({'student_name':'ФИО для титульного листа','student_group':'Номер группы','brigade':'Необязательно'}[key])
             edit.textChanged.connect(lambda value,k=key:settings.setValue('report/'+k,value))
             profile.addWidget(QLabel(label));profile.addWidget(edit,2 if key=='student_name' else 1)
-        self.template_picker=FilePicker('Шаблон оформления MD (не готовый отчёт)',filter_string='Markdown (*.md);;Все файлы (*)')
+        def update_profile():
+            summary='  ·  '.join(e.text().strip() for e in self.profile_fields.values() if e.text().strip())
+            self.profile_summary.setToolTip(summary)
+            self.profile_summary.setText(self.profile_summary.fontMetrics().elidedText(summary,Qt.TextElideMode.ElideRight,440))
+        for edit in self.profile_fields.values():edit.textChanged.connect(update_profile)
+        update_profile()
+        self.template_picker=FilePicker('Шаблон Markdown для выбранной работы',filter_string='Markdown (*.md);;Все файлы (*)')
         def load_template(index):
             lab=self.labs[index].lab
             path=str(settings.value(f'report/templates/{lab}',settings.value('report/report_template','')))
@@ -1398,19 +1420,11 @@ class MainWindow(QMainWindow):
         self.template_picker.changed.connect(save_template)
         self.tabs.currentChanged.connect(load_template)
         load_template(self.tabs.currentIndex())
-        template_box=QGroupBox('Оформление отчёта — необязательно');template_box.setCheckable(True);template_box.setChecked(False)
-        template_layout=QVBoxLayout(template_box);template_layout.addWidget(self.template_picker)
-        self.template_picker.hide();template_box.toggled.connect(self.template_picker.setVisible)
-        column.addWidget(template_box);column.addWidget(self.tabs,1)
+        options.addWidget(self.template_picker)
+        column.addWidget(self.tabs,1)
         self.setCentralWidget(panel)
-        self.statusBar().showMessage('Выберите работу и операцию, заполните её поля и нажмите «Запустить». Все файлы сохраняются автоматически.')
-        self.setStyleSheet('''QLabel#workflowHeading { font-size: 19px; font-weight: 600; }
-            QLabel#operationDescription { color: #475569; padding: 4px 0; }
-            QPushButton#primaryRun { background: #245bb2; color: white; border-radius: 5px; padding: 8px; font-weight: 600; }
-            QPushButton#primaryRun:disabled { background: #dce3ed; color: #6b7280; }
-            QGroupBox { font-weight: 500; margin-top: 9px; padding-top: 12px; }
-            QGroupBox::title { subcontrol-origin: margin; left: 8px; }
-            QLabel#validationMessage { color: #43516b; }''')
+        from .workspace_design import STYLE
+        self.setStyleSheet(STYLE)
     def transfer_result(self,source,path):
         import re
         options=[]

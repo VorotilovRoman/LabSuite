@@ -48,20 +48,20 @@ def define_operations(w):
             source={'source':v('source'),'factor':int(v('factor'))} if v('input_mode')=='Из крупного исходника' else subset('nearest','bicubic')
             return {**source,'chroma':v('chroma'),**({'qy':c.qy.copy(),'qc':c.qc.copy()} if v('batch_jpeg_matrices') else {})}
         add('full','Полная работа и отчёт','Все серии А–Г по методичке. Из большого исходника программа сама подготовит два BMP. Параметры одиночного JPEG здесь не используются.',
-            ('input_mode','source','nearest','bicubic'),('factor','chroma','batch_jpeg_matrices','qy_edit','qc_edit','reset_q'),lab61.run_all,full,'BMP/JPEG, сравнения, таблицы, графики и отчёт MD/HTML.')
+            ('input_mode','source','nearest','bicubic','factor'),('chroma','batch_jpeg_matrices','qy_edit','qc_edit','reset_q'),lab61.run_all,full,'BMP/JPEG, сравнения, таблицы, графики и отчёт MD/HTML.')
         # Preparation always uses its own visible source, regardless of the full-run mode.
         f('prepare_source','Изображение для подготовки',True,widget=type(c.source)(''))
         f('prepare_factor','Уменьшение каждой стороны',widget=QComboBox());w.fields['prepare_factor'].widget.addItems(['4','8','2','16'])
         w.fields['prepare_factor'].when=lambda:w.operation.key=='prepare' or not(v('resize_width') and v('resize_height'))
-        add('prepare','Подготовить Nearest и Bicubic','Создаёт два BMP для следующих работ. После расчёта они появятся во вкладке «Файлы результата».',
+        add('prepare','Подготовить Nearest и Bicubic','Создаёт два BMP для следующих работ. После расчёта они появятся во вкладке «Файлы».',
             ('prepare_source',),('prepare_factor',),lab61.prepare,lambda:{'source':v('prepare_source'),'factor':int(v('prepare_factor'))},'Два BMP и сравнение интерполяций.')
-        add('single','Один опыт ДКП и квантования','Обработать только файл ниже с указанными матрицами и множителями. Для применения новых настроек запустите опыт заново.',
+        add('single','Один опыт ДКП и квантования','Выполните ДКП и квантование с выбранными матрицами и множителями.',
             ('manual_image',),('mode','chroma','scale_y','scale_c','qy_edit','qc_edit','reset_q'),lab61.single,
             lambda:{'image':v('manual_image'),'mode':v('mode'),'chroma':v('chroma'),'scale_y':v('scale_y'),'scale_c':v('scale_c'),'qy':c.qy.copy(),'qc':c.qc.copy()},'Восстановленное изображение, разность, коэффициенты и PSNR.')
         add('resize','Изменить размер изображения','Применяется только к выбранному файлу. Если обе точные стороны равны нулю, используется масштаб уменьшения.',
             ('manual_image',),('resize_method','resize_width','resize_height','prepare_factor'),manual_ops.resize_image,
             lambda:{'input':v('manual_image'),'interpolation':v('resize_method'),'width':v('resize_width'),'height':v('resize_height'),'factor':int(v('prepare_factor'))},'Отдельный BMP нового размера.')
-        add('jpeg','Сохранить настоящий JPEG','Экспорт Pillow с указанным качеством и прореживанием. Матрицы учебной модели в этой операции не используются.',
+        add('jpeg','Сохранить JPEG','Экспорт Pillow с указанным качеством и прореживанием. Матрицы учебной модели в этой операции не используются.',
             ('manual_image',),('jpeg_quality','mode'),manual_ops.convert_jpeg,lambda:{'input':v('manual_image'),'quality':v('jpeg_quality'),'mode':v('mode')},'JPEG, декодированный BMP и метрики.')
         add('compare','Сравнить два изображения','Первый файл — эталон, второй — сравниваемый результат; размеры должны совпадать.',
             ('manual_image','compare_second'),(),manual_ops.compare_images,lambda:{'lab':61,'reference':v('manual_image'),'candidate':v('compare_second')},'PSNR/MSE и изображение разности.')
@@ -74,13 +74,13 @@ def define_operations(w):
         f('batch_custom_quant','Своя базовая Q для полной серии (адаптируется под размер блока)')
         matrix('batch_quant_edit','Изменить базовую матрицу квантования Q','quant');w.fields['batch_quant_edit'].when=lambda:v('batch_custom_quant')
         add('full','Полная работа и отчёт','Все преобразования и серии по методичке. Если BMP хронометража не указан, он создаётся из основного изображения. a/b нужны для включения домашнего задания.',
-            ('image','image2','image_352'),('scales','repeats','a','b','batch_custom_quant','batch_quant_edit'),lab64.run_all,full64,'Таблицы частот, Q, DC, времени, изображения и полный отчёт.')
+            ('image','image2','image_352','a','b'),('scales','repeats','batch_custom_quant','batch_quant_edit'),lab64.run_all,full64,'Таблицы частот, Q, DC, времени, изображения и полный отчёт.')
         def single():
             cfg={'image':v('image'),'transform':v('transform'),'block':int(v('block')),'lossless':v('lossless'),'remove_dc':v('no_dc')}
             if not v('lossless'):cfg.update(scale=v('scale'),quant=c.quant.copy())
             if v('use_mask'):cfg['mask']=c.mask.copy()
             return cfg
-        add('single','Один опыт спектрального преобразования','Выполняет прямое и обратное преобразование всего основного изображения. Размеры блоков автоматически ограничены выбранным преобразованием.',
+        add('single','Спектральное преобразование','Выполняет прямое и обратное преобразование всего основного изображения. Размеры блоков автоматически ограничены выбранным преобразованием.',
             ('image',),('transform','block','lossless','scale','quant_edit','no_dc','use_mask','mask_edit'),lab64.single,single,'Восстановление, PSNR, разность и спектральные коэффициенты.')
         add('spectrum','Спектр выбранного блока','Вырезает N×N из основного изображения в координатах X,Y и рассчитывает его спектр.',
             ('image',),('transform','block','block_x','block_y'),manual_ops.calculate_spectrum,
@@ -99,7 +99,7 @@ def define_operations(w):
         f('image','Чистое исходное изображение',True);f('noisy_input','Файл, к которому применить фильтр',True)
         f('manual_image','Сравниваемый результат',True)
         f('reference_optional','Чистый эталон (необязательно)',widget=type(c.image)(''))
-        for key,label in [('seed','Seed (воспроизводимость шума)'),('variant','Домашний вариант'),('home_sigma','σ домашнего гауссова ядра'),('noise','Модель шума'),('filter','Фильтр'),('auto_noise_sigma','Оценивать σ по выбранному эталону')]:f(key,label)
+        for key,label in [('seed','Начальное число генератора шума'),('variant','Домашний вариант'),('home_sigma','σ домашнего гауссова ядра'),('noise','Модель шума'),('filter','Фильтр'),('auto_noise_sigma','Оценивать σ по выбранному эталону')]:f(key,label)
         f('interpret','Значение параметра гауссова шума',when=lambda:v('noise')=='gaussian')
         f('noise_val','Интенсивность / вероятность шума',when=lambda:v('noise')!='none')
         f('size','Сторона окна',when=lambda:v('filter') in ('Гауссов','Усредняющий','Медианный','Адаптивный','Своя маска'))
@@ -119,13 +119,13 @@ def define_operations(w):
             if w.active('threshold'):cfg['threshold']=v('threshold')
             if w.active('kernel_edit'):cfg['kernel']=c.kernel.copy()
             return cfg
-        add('full','Полная работа и отчёт','Серии шума и все фильтры по методичке, включая контроль без шума. Выбор отдельного фильтра не меняет эту полную программу.',('image',),('seed','interpret','variant','home_sigma','home_edit'),lab65.run_all,
+        add('full','Полная работа и отчёт','Серии шума и все фильтры по методичке, включая контроль без шума. Выбор отдельного фильтра не меняет эту полную программу.',('image','variant'),('seed','interpret','home_sigma','home_edit'),lab65.run_all,
             lambda:{'image':v('image'),'seed':v('seed'),'noise_interpretation':v('interpret'),**home()},'Все изображения, графики PSNR, домашнее задание и отчёт.')
         # Full-report interpretation is always relevant, independent of hidden single-noise selector.
         f('batch_interpret','Шкала гауссова шума для полной серии',widget=QComboBox());w.fields['batch_interpret'].widget.addItems(['variance_fraction','std_fraction'])
-        w.operations[-1].parameters=('seed','batch_interpret','variant','home_sigma','home_edit')
+        w.operations[-1].parameters=('seed','batch_interpret','home_sigma','home_edit')
         w.operations[-1].build=lambda:{'image':v('image'),'seed':v('seed'),'noise_interpretation':v('batch_interpret'),**home()}
-        add('single','Добавить шум и применить один фильтр','Применяется к чистому исходнику: сначала создаётся указанный шум, затем выбранный фильтр. Ненужные параметры скрыты.',('image',),('noise','noise_val','interpret','seed','filter','size','sigma','threshold','kernel_edit'),lab65.single,lambda:{'image':v('image'),**noise(),**filt()},'Зашумлённое и фильтрованное изображения, разность и PSNR.')
+        add('single','Добавить шум и применить один фильтр','Применяется к чистому исходнику: сначала создаётся указанный шум, затем выбранный фильтр.',('image',),('noise','noise_val','interpret','seed','filter','size','sigma','threshold','kernel_edit'),lab65.single,lambda:{'image':v('image'),**noise(),**filt()},'Зашумлённое и фильтрованное изображения, разность и PSNR.')
         add('noise','Только добавить шум','Создаёт отдельный зашумлённый BMP без фильтрации. Чтобы обработать его дальше, выберите операцию фильтра и используйте файл из результатов.',('image',),('noise','noise_val','interpret','seed'),manual_ops.noise_only,lambda:{'input':v('image'),**noise()},'Зашумлённый BMP и метрики относительно исходника.')
         add('filter','Применить фильтр к готовому файлу','Новый шум не добавляется. Обрабатывается только файл «к которому применить фильтр». Эталон нужен лишь для PSNR и автоматической оценки σ.',('noisy_input','reference_optional'),('filter','size','sigma','threshold','kernel_edit','auto_noise_sigma','sigma_noise'),manual_ops.filter_only,
             lambda:{'input':v('noisy_input'),'reference':v('reference_optional'),'sigma_noise_auto':v('auto_noise_sigma') if w.active('auto_noise_sigma') else False,**({'sigma_noise':v('sigma_noise')} if w.active('sigma_noise') else {}),**filt()},'Отфильтрованный BMP и сравнение; PSNR при наличии эталона.')
@@ -141,28 +141,28 @@ def define_operations(w):
             if len(rates)<3 or not set(rates).issubset(sizes):raise ValueError('Для битрейтов нужны ≥3 разрешений из основной серии')
             if not {3.,1.,.5,.25,.05}.issubset(mult):raise ValueError('Нужны множители 3;1;0.5;0.25;0.05')
             return {'source':v('video'),'codecs':list(lab_ffmpeg.CODECS),'resolutions':sizes,'bitrate_resolutions':rates,'multipliers':mult,'bitrate_bps':v('bitrate'),**tools()}
-        add('full','Полная работа и отчёт — длительный расчёт','Один 4K-источник, все четыре кодека, 20 сравнений разрешений и 60 точек битрейта. AV1/4K требует много времени и места; для знакомства выберите один вариант.',('video',),('resolutions','rate_resolutions','multipliers','bitrate','ffmpeg','ffprobe'),lab_ffmpeg.run_all,full,'Видео, эталоны, PSNR/SSIM, скорость, графики и отчёт.')
+        add('full','Полная работа и отчёт — длительный расчёт','Один 4K-источник, все четыре кодека, 20 сравнений разрешений и 60 точек битрейта. AV1/4K требует много времени и места; для знакомства выберите один вариант.',('video','bitrate'),('resolutions','rate_resolutions','multipliers','ffmpeg','ffprobe'),lab_ffmpeg.run_all,full,'Видео, эталоны, PSNR/SSIM, скорость, графики и отчёт.')
         add('check','Проверить FFmpeg и кодировщики','Проверка установленной сборки; видео не требуется.',(),('ffmpeg','ffprobe'),actions.check_video_tools,tools,'Таблица доступности четырёх кодировщиков.')
         add('single','Один вариант кодирования и сравнение','Подготавливает эталон выбранного размера и кодирует его выбранным кодеком. Выбор кодека применяется именно к этому запуску.',('video',),('codec','one_resolution','bitrate','ffmpeg','ffprobe'),lab_ffmpeg.single,
             lambda:{'source':v('video'),'codec':v('codec'),'codecs':[v('codec')],'resolutions':[c._res_list(v('one_resolution'))[0]],'single_resolution':c._res_list(v('one_resolution'))[0],'bitrate_bps':v('bitrate'),**tools()},'Видео, кадры сравнения, PSNR и SSIM.')
         add('prepare','Подготовить один эталон FFV1','Масштабирует указанное видео bicubic и сохраняет эталон без потерь.',('video',),('one_resolution','ffmpeg','ffprobe'),manual_ops.video_prepare,lambda:{'source':v('video'),'size':c._res_list(v('one_resolution'))[0],**tools()},'MKV FFV1 нужного разрешения и первый кадр.')
         add('encode','Только закодировать выбранное видео','Размер кадра не меняется; сравнение с эталоном не выполняется.',('video',),('codec','bitrate','ffmpeg','ffprobe'),manual_ops.video_encode,lambda:{'source':v('video'),'codec':v('codec'),'bitrate':v('bitrate'),**tools()},'Кодированное MKV, фактический битрейт и время.')
         add('metrics','Сравнить два готовых видео','Эталон и результат должны совпадать по размерам, fps и временному интервалу.',('ref_video','result_video'),('ffmpeg','ffprobe'),manual_ops.video_metrics,lambda:{'reference':v('ref_video'),'candidate':v('result_video'),**tools()},'PSNR, SSIM и кадры сравнения.')
-        add('frame','Извлечь кадр из видео','Применяется к исходному видео, выбранному ниже. Никакой скрытый последний результат не подставляется.',('video',),('frame_seconds','ffmpeg','ffprobe'),manual_ops.video_frame,lambda:{'source':v('video'),'seconds':v('frame_seconds'),**tools()},'PNG выбранного кадра.')
+        add('frame','Извлечь кадр из видео','Применяется к исходному видео, выбранному в форме.',('video',),('frame_seconds','ffmpeg','ffprobe'),manual_ops.video_frame,lambda:{'source':v('video'),'seconds':v('frame_seconds'),**tools()},'PNG выбранного кадра.')
     elif c.lab=='Audacity':
-        f('music','Музыка WAV/FLAC без предыдущих потерь')
+        f('music','Музыка WAV или FLAC')
         for key,label in [('use_noise','Включить белый шум'),('duration','Длина исследуемого фрагмента, с'),('tone','Частота контрольного тона, Гц'),('codec','Кодек'),('bitrates','Битрейты, кбит/с через «;»'),('codec_rate','Частота кодирования, Гц (0 — исходная)'),('ffmpeg_path','FFmpeg (имя в PATH или путь)'),('target_rate','Частота результата / сравнения, Гц'),('single_bitrate','Битрейт, кбит/с'),('has_marker','Выравнивать файлы по контрольному тону'),('manual_channels','Число каналов при сравнении')]:f(key,label)
-        f('seed','Seed белого шума',when=lambda:v('use_noise'))
+        f('seed','Начальное число генератора шума',when=lambda:v('use_noise'))
         f('manual_audio','Обрабатываемый аудиофайл',True);f('audio_cmp_ref','Эталонный аудиофайл',True);f('audio_cmp_test','Сравниваемый аудиофайл',True)
         def common():
             if not v('music') and not v('use_noise'):raise ValueError('Выберите музыку или включите белый шум')
             return {'music':v('music'),'use_noise':v('use_noise'),'duration':v('duration'),'seed':v('seed'),'tone':int(v('tone'))}
         def codec():return {'codec':v('codec'),'bitrates':numbers(v('bitrates'),int),'codec_rate':int(v('codec_rate')),'ffmpeg':v('ffmpeg_path') or 'ffmpeg'}
         def full():
-            if not v('music'):raise ValueError('Для полной работы выберите музыкальный WAV/FLAC; для опыта только с шумом выберите отдельную операцию')
-            if not v('use_noise'):raise ValueError('Полная работа включает музыку и белый шум — включите белый шум')
+            if not v('music'):raise ValueError('Выберите музыку в формате WAV или FLAC')
+            if not v('use_noise'):raise ValueError('Для полной серии включите белый шум')
             return {**common(),**codec()}
-        add('full','Полная работа и отчёт','Музыка и белый шум: каскад передискретизации и выбранный кодек. Прослушивание и два набора оценок выполняются после расчёта.',('music',),('use_noise','duration','tone','seed','codec','bitrates','codec_rate','ffmpeg_path'),lab_audacity.run_all,full,'WAV этапов и разностей, кодированные файлы, спектры и отчёт.')
+        add('full','Полная работа и отчёт','Музыка и белый шум: каскад передискретизации и выбранный кодек. Прослушивание и два набора оценок выполняются после расчёта.',('music','duration','codec','use_noise'),('tone','seed','bitrates','codec_rate','ffmpeg_path'),lab_audacity.run_all,full,'WAV этапов и разностей, кодированные файлы, спектры и отчёт.')
         add('resample','Опыт: каскадная передискретизация','96→44,1→48→32→44,1 кГц. Без выбранной музыки обрабатывается только включённый белый шум.',('music',),('use_noise','duration','tone','seed'),lab_audacity.single,lambda:{**common(),'mode':'resample'},'WAV всех этапов, разность и спектры.')
         add('codec','Опыт: серия битрейтов','Один кодек и указанные битрейты; без передискретизации каскадом.',('music',),('use_noise','duration','tone','seed','codec','bitrates','codec_rate','ffmpeg_path'),lab_audacity.single,lambda:{**common(),**codec(),'mode':'codec'},'Сжатые и декодированные файлы, разности и графики.')
         add('file_resample','Передискретизировать один файл','Только указанный файл, без добавления шума и контрольного тона.',('manual_audio',),('target_rate',),manual_ops.audio_resample,lambda:{'input':v('manual_audio'),'rate':v('target_rate')},'WAV новой частоты и фактические параметры.')
@@ -185,9 +185,10 @@ def define_operations(w):
                 cfg['radius' if v('distortion')=='Gaussian blur' else 'quality']=v('radius') if v('distortion')=='Gaussian blur' else v('quality')
             return cfg
         inputs=('reference','tested');params=('distortion','radius','quality')
-        add('full','Подготовить презентацию и отчёт DSIS','Создаёт тестовую пару и презентацию, использует уже собранные голоса этой пары. Если голосов нет, отчёт остаётся подготовкой эксперимента. Затем выберите показ наблюдателю.',inputs,params+conditions,lab_itu500.run_all,common,'Эталон, тест, разность, PPTX, статистика и отчёт.')
+        add('full','Провести всю работу','Подготовьте пару. На следующем шаге проверьте список участников и выберите показ по F5 или в LabSuite.',inputs+params,conditions,'cycle',common,'Презентация, журнал и отчёт после последнего ответа.')
+        add('materials','Подготовить презентацию и отчёт DSIS','Создаёт тестовую пару и презентацию, использует уже собранные голоса этой пары. Если голосов нет, отчёт остаётся подготовкой эксперимента. Затем выберите показ наблюдателю.',inputs,params+conditions,lab_itu500.run_all,common,'Эталон, тест, разность, PPTX, статистика и отчёт.')
         add('prepare','Только подготовить пару изображений','Создаёт изменённый файл или загружает явно выбранную тестовую версию.',inputs,params,lab_itu500.single,common,'Эталон, тест и разность для проверки перед показом.')
-        add('present','Провести показ одному наблюдателю','Выберите эталон и нажмите «Начать показ». Смотрите исходное изображение, затем изменённое. После серого интервала и второго изображения нажмите один балл от 5 (незаметно) до 1 (сильно раздражает). Esc — отмена.',inputs+('observer',),params+conditions,'dsis',lambda:{**common(),'observer':v('observer')},'Реальный голос в общем журнале этой пары и обновлённый полный отчёт.')
+        add('present','Провести показ одному наблюдателю','После показа выберите балл от 5 (незаметно) до 1 (сильно раздражает). Esc отменяет показ до ответа.',inputs+('observer',),params+conditions,'dsis',lambda:{**common(),'observer':v('observer')},'Реальный голос в общем журнале этой пары и обновлённый полный отчёт.')
         score=QComboBox();score.addItem('Выберите балл…')
         for grade,label in lab_itu500.SCALE.items():score.addItem(f'{grade} — {label}',grade)
         f('score','Фактическая оценка наблюдателя',widget=score)

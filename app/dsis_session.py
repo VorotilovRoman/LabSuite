@@ -155,9 +155,11 @@ def finish(page, delete=False):
     for widget in (page.folder_button, page.report_button, controller.view_mode, controller.single_source):
         widget.setEnabled(False)
     page._building = False
-    page.select_operation('present')
+    for i in (0,2,3,page.result_tabs.indexOf(page.session)):
+        page.result_tabs.setTabVisible(i,False)
+    page.select_operation('full')
     page.changed()
-    page.result_tabs.setCurrentIndex(1)
+    page.result_tabs.setCurrentWidget(page.guide)
     page.result_status.setText('Новая сессия. Выберите эталон.' +
         (f' Предыдущая сохранена в {folder}' if not delete and folder.exists() else ''))
     page.save_state()

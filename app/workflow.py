@@ -5,14 +5,13 @@ from pathlib import Path
 import csv
 import re
 from uuid import uuid4
-from . import dsis_session
+from . import dsis_session, workspace_design
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
     QComboBox,QPushButton,QGroupBox,QScrollArea,QSplitter,QTabWidget,QLineEdit,
-    QFileDialog,QTreeWidget,QTreeWidgetItem,QCheckBox,QAbstractItemView,QInputDialog)
-from . import external_ops as io, lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500,manual_ops
-from . import workflow_actions as actions
+    QFileDialog,QTreeWidget,QTreeWidgetItem,QCheckBox,QAbstractItemView,QInputDialog,QButtonGroup,QToolButton,QMenu,QMessageBox)
+from . import external_ops as io, lab_itu500
 
 
 @dataclass
@@ -48,97 +47,119 @@ class LabWorkspace(QWidget):
     def __init__(self, controller):
         super().__init__()
         self.controller=controller;controller.guided=True;controller.setParent(self);controller.hide()
-        self.fields={};self.operations=[];self._rows=[];self.busy=False;self._building=False
+        self.fields={};self.operations=[];self.busy=False;self._building=False
         self.last_result=None
         self.setup_operations()
-        layout=QVBoxLayout(self);layout.setContentsMargins(14,12,14,12)
-        heading=QLabel(controller.title);heading.setObjectName('workflowHeading')
-        header=QHBoxLayout()
-        header.addWidget(heading,1)
-        layout.addLayout(header)
+        self.setObjectName('workspace')
+        self.by_key={op.key:op for op in self.operations}
+        self._operation=self.by_key['full']
+        layout=QVBoxLayout(self);layout.setContentsMargins(2,12,2,4)
+        split=QSplitter(Qt.Orientation.Horizontal);layout.addWidget(split,1)
+        split.setChildrenCollapsible(False)
+        controls=QWidget();column=QVBoxLayout(controls);column.setContentsMargins(0,0,8,0)
+        controls.setMinimumWidth(325)
+        modes=QHBoxLayout();column.addLayout(modes)
+        self.mode_group=QButtonGroup(self)
+        self.auto_mode=QPushButton('Вся работа')
+        self.manual_mode=QPushButton('Вручную')
+        for button in (self.auto_mode,self.manual_mode):
+            button.setObjectName('mode');button.setCheckable(True)
+            self.mode_group.addButton(button);modes.addWidget(button,1)
+        self.operation_select=QComboBox()
+        self.operation_select.setAccessibleName('Ручная операция')
+        self.operation_select.setMaxVisibleItems(12)
+        self.operation_select.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        for op in self.operations:
+            if op.key!='full':self.operation_select.addItem(op.title,op.key)
+        column.addWidget(self.operation_select)
+        self.auto_mode.clicked.connect(lambda:self.select_operation('full'))
+        self.manual_mode.clicked.connect(lambda:self.select_operation(self.operation_select.currentData()))
         if controller.lab=='ITU500':
             self.session_id=str(controller.settings.value(dsis_session.SESSION_KEY,uuid4().hex))
-            from . import dsis_cycle
-            self.run_cycle=QPushButton('Провести всю работу')
-            self.run_cycle.setObjectName('primaryRun')
-            self.run_cycle.clicked.connect(lambda:dsis_cycle.run(self))
-            header.addWidget(self.run_cycle)
-            self.close_session=QPushButton('Закрыть и начать заново')
-            self.close_session.setToolTip('Оставить файлы на диске и очистить форму')
-            self.close_session.clicked.connect(lambda:dsis_session.finish(self))
-            self.delete_session=QPushButton('Удалить сессию…')
-            self.delete_session.clicked.connect(lambda:dsis_session.finish(self,delete=True))
-            header.addWidget(self.close_session)
-            header.addWidget(self.delete_session)
-        choose=QHBoxLayout();choose.addWidget(QLabel('Что сделать?'))
-        self.operation_select=QComboBox();self.operation_select.setObjectName('operationSelect')
-        for op in self.operations:self.operation_select.addItem(op.title,op.key)
-        choose.addWidget(self.operation_select,1);layout.addLayout(choose)
-        self.description=QLabel();self.description.setWordWrap(True);self.description.setObjectName('operationDescription');layout.addWidget(self.description)
-        split=QSplitter(Qt.Orientation.Horizontal);layout.addWidget(split,1)
-        controls=QWidget();column=QVBoxLayout(controls);column.setContentsMargins(0,0,8,0)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);column.addWidget(self.scroll,1)
         self.form_panel=QWidget();self.form_layout=QVBoxLayout(self.form_panel);self.form_layout.setContentsMargins(4,4,4,4)
-        self.input_box=QGroupBox('1. Исходные файлы');self.input_form=QFormLayout(self.input_box)
-        self.param_box=QGroupBox('2. Параметры выбранной операции');self.param_form=QFormLayout(self.param_box)
+        self.scroll.setObjectName('controls');self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.form_panel.setObjectName('formPanel')
+        self.input_box=QGroupBox('Исходные данные');self.input_form=QFormLayout(self.input_box)
+        self.param_box=QGroupBox('Параметры');self.param_form=QFormLayout(self.param_box)
         for form in (self.input_form,self.param_form):
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        self.form_layout.addWidget(self.input_box);self.form_layout.addWidget(self.param_box)
-        self.expected=QLabel();self.expected.setWordWrap(True);self.form_layout.addWidget(self.expected)
-        out_box=QGroupBox('3. Куда сохранить');out_layout=QVBoxLayout(out_box)
+        self.form_layout.addWidget(self.input_box)
+        self.more=QPushButton();self.more.setCheckable(True);self.more.setObjectName('fold')
+        self.more.toggled.connect(lambda:self.changed(mark_stale=False));self.form_layout.addWidget(self.more)
+        self.form_layout.addWidget(self.param_box)
+        self.save_options=QPushButton('▸  Куда сохранить')
+        self.save_options.setObjectName('fold');self.save_options.setCheckable(True)
+        self.form_layout.addWidget(self.save_options)
+        out_box=QWidget();out_layout=QVBoxLayout(out_box);out_layout.setContentsMargins(0,0,0,0)
+        self.save_options.toggled.connect(out_box.setVisible)
+        self.save_options.toggled.connect(self.expand_output)
+        out_box.hide()
         row=QHBoxLayout();out_layout.addLayout(row)
         self.output=QLineEdit(str(controller.settings.value(f'workflow/output/{controller.lab}',io.result_dir(controller.lab))))
         row.addWidget(self.output,1);browse=QPushButton('Папка…');browse.clicked.connect(self.choose_output);row.addWidget(browse)
-        out_hint=QLabel('Каждый расчёт сохраняется отдельно. Для ITU журнал голосов общий.');out_hint.setWordWrap(True);out_layout.addWidget(out_hint)
+        out_hint=QLabel('Для каждого запуска создаётся отдельная папка.');out_hint.setWordWrap(True);out_layout.addWidget(out_hint)
         if controller.lab=='ITU500':
             self.browse_output=browse
             out_hint.setText('Для сессии создаётся отдельная папка. Перед сменой папки закройте сессию.')
         self.form_layout.addWidget(out_box);self.form_layout.addStretch(1);self.scroll.setWidget(self.form_panel)
-        self.target=QLabel();self.target.setWordWrap(True);column.addWidget(self.target)
         self.validation=QLabel();self.validation.setWordWrap(True);self.validation.setObjectName('validationMessage');column.addWidget(self.validation)
         row=QHBoxLayout();column.addLayout(row)
         self.run_button=QPushButton('Запустить');self.run_button.setObjectName('primaryRun');self.run_button.setMinimumHeight(42)
         self.run_button.clicked.connect(self.execute);row.addWidget(self.run_button,1)
         self.stop_button=QPushButton('Остановить');self.stop_button.setEnabled(False);self.stop_button.clicked.connect(controller.cancel);row.addWidget(self.stop_button)
         column.addWidget(controller.progressbar)
+        self.stop_button.hide();controller.progressbar.hide()
+        controller.progressbar.setTextVisible(False);controller.progressbar.setMaximumHeight(5)
         split.addWidget(controls)
         right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(8,0,0,0)
-        self.result_status=QLabel('Запусков ещё нет. Выберите исходные файлы и нажмите «Запустить».')
+        self.result_status=QLabel();self.result_status.hide()
         self.result_status.setWordWrap(True);right_layout.addWidget(self.result_status)
         if controller.lab=='ITU500':
-            self.result_status.setText('Выберите эталон. Тестовое изображение и отчёт создаются автоматически.')
+            self.session_menu=QToolButton()
+            self.session_menu.setText('Сессия')
+            menu=QMenu(self.session_menu)
+            self.close_session=menu.addAction('Закрыть и начать заново')
+            self.close_session.triggered.connect(lambda:dsis_session.finish(self))
+            self.delete_session=menu.addAction('Удалить сессию…')
+            self.delete_session.triggered.connect(lambda:dsis_session.finish(self,delete=True))
+            self.session_menu.setMenu(menu)
+            self.session_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             summary=QHBoxLayout()
             self.conditions_summary=QLabel()
             self.conditions_summary.setWordWrap(True)
             summary.addWidget(self.conditions_summary,1)
-            self.edit_conditions=QPushButton('Условия показа')
-            self.edit_conditions.clicked.connect(self.focus_conditions)
-            summary.addWidget(self.edit_conditions)
+            summary.addWidget(self.session_menu)
             right_layout.addLayout(summary)
         self.result_tabs=QTabWidget();right_layout.addWidget(self.result_tabs,1)
+        self.result_tabs.setObjectName('results')
         self.result_tabs.addTab(controller.preview_panel,'Результат')
         from .ui import ImageView
-        input_page=QWidget();input_layout=QVBoxLayout(input_page)
+        input_page=QWidget();input_page.setObjectName('inputPage');input_layout=QVBoxLayout(input_page)
         self.input_description=QLabel('Выберите исходный файл. Его содержимое появится здесь до запуска.');self.input_description.setWordWrap(True)
         input_layout.addWidget(self.input_description);self.input_preview=ImageView();input_layout.addWidget(self.input_preview,1)
-        self.result_tabs.addTab(input_page,'Исходный файл')
+        self.result_tabs.addTab(input_page,'Исходник')
         files_page=QWidget();fl=QVBoxLayout(files_page)
         self.files=QTreeWidget();self.files.setHeaderLabels(['Полученный файл','Тип']);self.files.setColumnWidth(0,300)
         self.files.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.files.itemDoubleClicked.connect(self.open_file);self.files.itemSelectionChanged.connect(self.update_file_action);fl.addWidget(self.files)
-        self.use_file=QPushButton('Использовать выбранный файл как вход текущей операции')
+        self.use_file=QPushButton('Подставить в текущую операцию')
         self.use_file.clicked.connect(self.use_selected_file);fl.addWidget(self.use_file)
-        self.transfer_file=QPushButton('Передать выбранный файл в другую работу…');self.transfer_file.setEnabled(False)
+        self.transfer_file=QPushButton('Передать в другую работу…');self.transfer_file.setEnabled(False)
         self.transfer_file.clicked.connect(self.transfer_selected_file);fl.addWidget(self.transfer_file)
-        self.result_tabs.addTab(files_page,'Файлы результата')
-        self.result_tabs.addTab(controller.log,'Ход выполнения')
+        self.result_tabs.addTab(files_page,'Файлы')
+        self.result_tabs.addTab(controller.log,'Журнал')
         row=QHBoxLayout();right_layout.addLayout(row)
         self.report_button=QPushButton('Открыть отчёт');self.report_button.clicked.connect(controller.report_dialog);row.addWidget(self.report_button)
         self.folder_button=QPushButton('Папка результата');self.folder_button.clicked.connect(controller.open_folder);row.addWidget(self.folder_button)
         self.rating_button=QPushButton('Внести оценки');self.rating_button.clicked.connect(self.edit_ratings);row.addWidget(self.rating_button)
-        self.existing_button=QPushButton('Открыть ранее сохранённый отчёт…');self.existing_button.clicked.connect(controller.report_dialog);right_layout.addWidget(self.existing_button)
-        for button in (self.report_button,self.folder_button,self.rating_button):button.setEnabled(False)
+        self.existing_button=QPushButton('Другой отчёт…')
+        self.existing_button.clicked.connect(self.open_saved)
+        row.addStretch(1);row.addWidget(self.existing_button)
+        self.context_actions=[self.report_button,self.folder_button,self.rating_button]
+        for button in self.context_actions:
+            button.setEnabled(False);button.hide()
         if controller.lab=='ITU500':
             self.rating_button.hide()
             self.session=QWidget()
@@ -146,16 +167,6 @@ class LabWorkspace(QWidget):
             self.progress_text=QLabel()
             self.progress_text.setWordWrap(True)
             panel.addWidget(self.progress_text)
-            shortcuts=QHBoxLayout()
-            panel.addLayout(shortcuts)
-            for key,title in [('full','Материалы и отчёт'),('present','Начать показ'),('manual_vote','Ввод после F5')]:
-                button=QPushButton(title)
-                if key=='present':
-                    self.quick_show=button
-                    button.clicked.connect(self.quick_present)
-                else:
-                    button.clicked.connect(lambda checked=False,k=key:self.select_operation(k))
-                shortcuts.addWidget(button)
             self.log_table=QTreeWidget()
             self.log_table.setHeaderLabels(['Код','Балл','Время записи','Способ','Интервал 11 с'])
             for col,width in enumerate([70,60,165,180]):self.log_table.setColumnWidth(col,width)
@@ -165,7 +176,7 @@ class LabWorkspace(QWidget):
             panel.addWidget(self.show_votes)
             panel.addWidget(self.log_table)
             panel.addStretch(1)
-            self.result_tabs.addTab(self.session,'Журнал DSIS')
+            self.result_tabs.addTab(self.session,'Участники')
             self.ppt_button=QPushButton('Открыть PPTX')
             self.ppt_button.setEnabled(False)
             self.ppt_button.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.ppt_path))))
@@ -175,10 +186,17 @@ class LabWorkspace(QWidget):
             self.word_button.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.word_path))))
             row.addWidget(self.word_button)
             self.progress_text.setText('Подготовьте материалы, затем проведите показ минимум трём одногруппникам.')
+            self.context_actions.extend([self.ppt_button,self.word_button])
+            self.ppt_button.hide();self.word_button.hide()
+        self.guide=workspace_design.Guide(controller.lab)
+        self.result_tabs.addTab(self.guide,'План работы')
+        for i in range(self.result_tabs.count()-1):
+            self.result_tabs.setTabVisible(i,False)
+        self.result_tabs.setCurrentWidget(self.guide)
         split.addWidget(right);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setSizes([430,850])
         controller.view_mode.setCurrentIndex(int(controller.settings.value(f'workflow/view/{controller.lab}',1)))
         controller.view_mode.setEnabled(False);controller.single_source.setEnabled(False)
-        self.operation_select.currentIndexChanged.connect(self.rebuild)
+        self.operation_select.currentIndexChanged.connect(lambda:self.select_operation(self.operation_select.currentData()))
         self.output.textChanged.connect(self.changed)
         controller.result_ready.connect(self.completed);controller.busy_changed.connect(self.set_busy)
         controller.operation_failed.connect(self.failed)
@@ -212,20 +230,29 @@ class LabWorkspace(QWidget):
     def focus_conditions(self):
         if 'origin' not in self.operation.parameters:
             self.select_operation('present')
+        self.more.setChecked(True)
         widget=self.fields['origin'].widget
         widget.setFocus()
         self.scroll.ensureWidgetVisible(widget,0,10)
 
-    def quick_present(self):
-        self.select_operation('present')
-        if self.run_button.isEnabled():
-            self.execute()
+    def expand_output(self,expanded):
+        self.save_options.setText(('▾' if expanded else '▸')+'  Куда сохранить')
+        if expanded:
+            self.form_layout.activate()
+            self.scroll.ensureWidgetVisible(self.output)
+
+    def update_actions(self):
+        for button in self.context_actions:
+            button.setVisible(button.isEnabled() and not self.busy)
+        self.existing_button.setVisible(not self.busy)
+        self.existing_button.setText('Другой отчёт…' if self.report_button.isEnabled() else 'Открыть сохранённый отчёт…')
 
     def save_state(self):
         prefix=f'workflow/{self.controller.lab}/'
         if hasattr(self,'session'):
             self.controller.settings.setValue(prefix+'manualDisplay',self.fields['display'].widget.isModified())
         self.controller.settings.setValue(prefix+'operation',self.operation.key)
+        self.controller.settings.setValue(prefix+'manual',self.operation_select.currentData())
         self.controller.settings.setValue(f'workflow/view/{self.controller.lab}',self.controller.view_mode.currentIndex())
         for key,field in self.fields.items():
             if self.controller.lab=="ITU500" and key in ("observer","score","confirmed"):continue
@@ -250,18 +277,27 @@ class LabWorkspace(QWidget):
                 elif hasattr(widget,'setValue'):widget.setValue(float(value) if widget.metaObject().className()=='QDoubleSpinBox' else int(float(value)))
                 elif isinstance(widget,QLineEdit):widget.setText(str(value))
             except (ValueError,TypeError):pass
-        key='present' if self.controller.lab=='ITU500' else str(self.controller.settings.value(prefix+'operation','full'))
-        index=next((i for i,op in enumerate(self.operations) if op.key==key),0)
-        self.operation_select.blockSignals(True);self.operation_select.setCurrentIndex(index);self.operation_select.blockSignals(False)
+        key=str(self.controller.settings.value(prefix+'operation','full'))
+        default='present' if self.controller.lab=='ITU500' else self.operation_select.itemData(0)
+        manual=str(self.controller.settings.value(prefix+'manual',default))
+        self.operation_select.blockSignals(True)
+        self.operation_select.setCurrentIndex(max(0,self.operation_select.findData(manual)))
+        self.operation_select.blockSignals(False)
+        self.select_operation(key if key in self.by_key else 'full')
 
     @property
-    def operation(self):return self.operations[self.operation_select.currentIndex()]
+    def operation(self):
+        return self._operation
 
     def field(self,key,label=None,required=False,when=None,widget=None):
         widget=widget or getattr(self.controller,key)
         is_file=hasattr(widget,'path')
-        if isinstance(widget,QCheckBox):widget.setToolTip(widget.text());widget.setText('Да')
-        if is_file:widget.label.hide();widget.input.setPlaceholderText('Выберите конкретный файл для этой операции')
+        if isinstance(widget,QCheckBox):widget.setToolTip(widget.text())
+        if is_file:
+            widget.label.hide()
+            widget.browse.setText('Обзор…');widget.browse.setFixedWidth(80)
+            widget.input.setPlaceholderText('Путь к файлу' if required else 'Необязательно')
+            widget.input.setClearButtonEnabled(True)
         self.fields[key]=Field(widget,label or key,required,when,is_file)
         return key
 
@@ -281,7 +317,20 @@ class LabWorkspace(QWidget):
         return predicate is None or predicate()
 
     def select_operation(self,key):
-        index=next(i for i,op in enumerate(self.operations) if op.key==key);self.operation_select.setCurrentIndex(index)
+        if self.busy:return
+        if not self._building and self.operation.key==key:return
+        self._operation=self.by_key[key]
+        auto=key=='full'
+        (self.auto_mode if auto else self.manual_mode).setChecked(True)
+        self.operation_select.setVisible(not auto)
+        if not auto:
+            self.operation_select.blockSignals(True)
+            self.operation_select.setCurrentIndex(self.operation_select.findData(key))
+            self.operation_select.blockSignals(False)
+        if not self._building:self.rebuild()
+
+    def required(self,key):
+        return self.fields[key].required or (key=='music' and self.operation.key=='full')
 
     def rebuild(self,*_):
         self._building=True
@@ -292,22 +341,37 @@ class LabWorkspace(QWidget):
                     row.labelItem.widget().hide();row.labelItem.widget().deleteLater()
                 if row.fieldItem and row.fieldItem.widget():
                     row.fieldItem.widget().hide();row.fieldItem.widget().setParent(self.controller)
-        self.description.setText(self.operation.description)
-        self.expected.setText('Вы получите: '+self.operation.output)
+        auto=self.operation.key=='full'
+        self.guide.show_operation(self.operation)
+        self.result_tabs.setTabText(self.result_tabs.indexOf(self.guide),'План работы' if auto else 'Об операции')
+        self.operation_select.setToolTip(self.operation.description)
+        self.param_box.setTitle('' if auto else 'Параметры')
+        self.more.setChecked(self.operation.key!='full')
+        self.more.setVisible(self.operation.key=='full' and bool(self.operation.parameters))
+        self.scroll.verticalScrollBar().setValue(0)
         for keys,form in ((self.operation.inputs,self.input_form),(self.operation.parameters,self.param_form)):
             for key in keys:
                 field=self.fields[key];widget=field.widget
-                form.addRow(field.label+(' *' if field.required else ''),widget)
+                if field.file:
+                    widget.input.setPlaceholderText('Путь к файлу' if self.required(key) else 'Необязательно')
+                if isinstance(widget,QCheckBox):
+                    widget.setText(field.label)
+                    form.addRow(widget)
+                elif isinstance(widget,QPushButton):
+                    form.addRow(widget)
+                else:
+                    form.addRow(field.label+(' *' if self.required(key) else ''),widget)
                 widget.show()
         self.param_box.setVisible(bool(self.operation.parameters));self.input_box.setVisible(bool(self.operation.inputs))
         self._building=False;self.changed()
+        self.result_tabs.setCurrentIndex(1 if self.result_tabs.isTabVisible(1) else self.result_tabs.indexOf(self.guide))
 
     def configuration(self):
         for key in self.operation.inputs:
             field=self.fields[key]
             if not self.active(key):continue
             value=self.value(key)
-            if field.required and not value:raise ValueError('Выберите: '+field.label)
+            if self.required(key) and not value:raise ValueError('Заполните поле «'+field.label+'»')
             if field.file and value and not Path(value).is_file():raise ValueError('Файл не найден: '+str(value))
         if not self.output.text().strip():raise ValueError('Выберите папку сохранения')
         config=self.operation.build()
@@ -324,9 +388,10 @@ class LabWorkspace(QWidget):
         if self._building:return
         if hasattr(self,'session'):
             dsis_session.refresh_defaults(self)
+            self.conditions_summary.setVisible('origin' in self.operation.parameters)
             self.conditions_summary.setText('  ·  '.join(self.value(k) or default for k,default in (
                 ('display','Укажите монитор'),('distance','Укажите расстояние'),('lighting','Выберите освещение'))))
-            self.show_votes.setChecked(False)
+            if mark_stale:self.show_votes.setChecked(False)
             locked=bool(self.output.text().strip()) and self.session_folder.exists()
             self.output.setReadOnly(locked)
             self.browse_output.setEnabled(not locked)
@@ -346,23 +411,47 @@ class LabWorkspace(QWidget):
         for form,keys in ((self.input_form,self.operation.inputs),(self.param_form,self.operation.parameters)):
             for index,key in enumerate(keys):form.setRowVisible(index,self.active(key))
         inputs=[str(self.value(key)) for key in self.operation.inputs if self.active(key) and self.fields[key].file and self.value(key)]
-        self.target.setText(('Применяется к:\n'+'\n'.join(inputs) if inputs else 'Вход: '+('задаётся параметрами операции' if not self.operation.inputs else 'файлы пока не выбраны'))+'\nСохранение: '+self.output.text())
+        auto=self.operation.key=='full'
+        group='Условия показа' if hasattr(self,'session') else 'Дополнительные параметры'
+        self.more.setText(('▾  ' if self.more.isChecked() else '▸  ')+group)
+        self.param_box.setVisible(bool(self.operation.parameters) and (not auto or self.more.isChecked()))
+        self.save_options.setToolTip(self.output.text())
         try:
-            self.configuration();message='Готово к запуску. Изменения применяются после нажатия «Запустить».';valid=True
-        except (ValueError,TypeError,KeyError) as exc:message=str(exc);valid=False
-        self.validation.setText(message);self.run_button.setEnabled(valid and not self.busy)
-        self.run_button.setText('Выполняется…' if self.busy else ('Запустить полную работу' if self.operation.key=='full' else 'Запустить операцию'))
-        if hasattr(self,'session') and not self.busy:
-            self.quick_show.setVisible(self.operation.key!='present')
-            if valid and self.operation.key=='present' and not self.last_result:
-                self.result_status.setText('Эталон выбран. Проверьте условия или оставьте предложенные значения.')
-            if valid and self.operation.key=='present':
-                self.validation.setText('Эталон 10 с → серый фон 3 с → тест 10 с → оценка 11 с. Код участника назначается автоматически.')
-            self.run_button.setText({'present':'Начать показ','manual_vote':'Сохранить балл и обновить отчёт',
-                                     'full':'Создать PPTX и отчёт','prepare':'Сравнить изображения','stats':'Пересчитать статистику'}[self.operation.key])
+            self.configuration();message='';valid=True
+        except (ValueError,TypeError,KeyError) as exc:
+            message=str(exc);valid=False
+            if not self.output.text().strip():self.save_options.setChecked(True)
+        if auto and not valid and self.output.text().strip():
+            # Reveal settings responsible for invalid saved batch parameters.
+            complete=all(not self.active(k) or (
+                (not self.required(k) or self.value(k)) and
+                (not self.fields[k].file or not self.value(k) or Path(self.value(k)).is_file())
+            ) for k in self.operation.inputs)
+            if complete and (self.controller.lab=='FFmpeg' or
+                             self.controller.lab==64 and (self.value('a')<0)==(self.value('b')<0) or
+                             self.controller.lab=='Audacity' and self.value('use_noise')):
+                self.more.setChecked(True)
+        self.validation.setText(message)
+        self.validation.setVisible(bool(message) and not self.busy)
+        self.run_button.setEnabled(valid and not self.busy)
+        action='Запустить все опыты и создать отчёт' if auto else 'Выполнить операцию'
+        if hasattr(self,'session'):
+            action={'present':'Начать показ','manual_vote':'Сохранить балл и обновить отчёт',
+                    'full':'Провести всю работу','materials':'Создать PPTX и отчёт',
+                    'prepare':'Сравнить изображения','stats':'Пересчитать статистику'}[self.operation.key]
+            if auto and not self.value('reference') and self.output.text().strip():
+                self.validation.hide()
+                self.run_button.setEnabled(not self.busy)
+                action='Выбрать эталон и продолжить'
+        self.run_button.setText('Выполняется…' if self.busy else action)
+        self.update_actions()
+        self.result_tabs.setTabVisible(1,bool(inputs))
+        self.result_tabs.tabBar().setVisible(sum(self.result_tabs.isTabVisible(i) for i in range(self.result_tabs.count()))>1)
         self.run_button.setToolTip(self.operation.title)
         self.update_file_action()
-        if self.last_result and mark_stale:self.result_status.setText('Настройки изменены. Ниже показан предыдущий результат; для новых данных нажмите «Запустить».')
+        if self.last_result and mark_stale:
+            self.result_status.setText('Настройки изменены. Результаты и отчёт относятся к предыдущему запуску.')
+        self.result_status.setVisible(bool(self.result_status.text()))
         if inputs and not self.busy:
             p=Path(inputs[0])
             stamp=(str(p),p.stat().st_mtime_ns if p.is_file() else None)
@@ -383,6 +472,10 @@ class LabWorkspace(QWidget):
 
     def execute(self):
         if self.busy:return
+        if self.operation.function=='cycle':
+            from . import dsis_cycle
+            dsis_cycle.run(self)
+            return
         try:
             cfg=self.configuration()
             self.controller.settings.setValue(f'workflow/output/{self.controller.lab}',self.output.text().strip())
@@ -393,20 +486,29 @@ class LabWorkspace(QWidget):
                 self.show_votes.setChecked(False)
             if self.operation.function=='dsis':self.present(cfg);return
             self.controller.start(self.operation.function,cfg)
-        except Exception as exc:self.validation.setText(str(exc));self.run_button.setEnabled(False)
+        except Exception as exc:
+            self.validation.setText(str(exc));self.validation.show()
 
     def set_busy(self,busy):
         if hasattr(self,"session"):
             self.session.setEnabled(not busy)
-            self.edit_conditions.setEnabled(not busy)
-            self.run_cycle.setEnabled(not busy)
+            self.session_menu.setEnabled(not busy)
             self.close_session.setEnabled(not busy)
             self.delete_session.setEnabled(not busy and self.session_folder.exists())
             if busy:self.word_button.setEnabled(False)
         self.busy=busy;self.operation_select.setEnabled(not busy);self.form_panel.setEnabled(not busy)
+        self.manual_mode.setEnabled(not busy);self.auto_mode.setEnabled(not busy)
+        self.stop_button.setVisible(busy);self.controller.progressbar.setVisible(busy)
+        self.update_actions()
         self.stop_button.setEnabled(busy);self.run_button.setEnabled(False if busy else self.run_button.isEnabled())
         if busy:
-            self.result_status.setText('Выполняется: '+self.operation.title+'. Результаты появятся здесь после завершения.')
+            self.result_status.show()
+            self.validation.hide()
+            self.controller.log.clear()
+            self.result_tabs.setTabVisible(3,True)
+            self.result_tabs.tabBar().show()
+            self.result_tabs.setCurrentIndex(3)
+            self.result_status.setText('Выполняется работа…' if self.operation.key=='full' else self.operation.title+'…')
             self.run_button.setText('Выполняется…')
         else:self.changed(mark_stale=False)
 
@@ -418,7 +520,17 @@ class LabWorkspace(QWidget):
             for path in sorted(root.rglob('*')):
                 if path.is_file():
                     item=QTreeWidgetItem([str(path.relative_to(root)),path.suffix.lstrip('.')]);item.setData(0,Qt.ItemDataRole.UserRole,str(path));self.files.addTopLevelItem(item)
-        self.result_status.setText('Готово. '+str(self.files.topLevelItemCount())+' файлов. Сохранено: '+str(root or 'нет файлов'))
+        self.result_tabs.setTabVisible(2,bool(self.files.topLevelItemCount()))
+        self.result_status.setText('Готово. Файлов сохранено — '+str(self.files.topLevelItemCount()))
+        metrics=result.get('metrics') or {}
+        if 'успешных_1' in metrics:
+            done=metrics['успешных_1']+metrics['успешных_2']
+            total=metrics['задача1']+metrics['задача2']
+            self.result_status.setText(f'Успешных измерений — {done} из {total}. Подробности в отчёте.')
+        elif metrics.get('ошибок'):
+            self.result_status.setText(f"Расчёт с ошибками ({metrics['ошибок']}). Проверьте отчёт и журнал.")
+        self.result_status.setToolTip(str(root or ''))
+        self.folder_button.setToolTip(str(root or ''))
         self.folder_button.setEnabled(bool(root and root.exists()))
         self.report_button.setEnabled(bool(result.get('report')))
         rating_fields={'оценка_качества','оценка_искажений','оценка_на_слух','повторная_оценка_на_слух'}
@@ -427,13 +539,14 @@ class LabWorkspace(QWidget):
             for path in root.rglob('*.csv'):
                 with path.open(encoding='utf-8-sig',newline='') as stream:
                     if rating_fields.intersection(next(csv.reader(stream,delimiter=';'),[])):has_ratings=True;break
-        self.rating_button.setEnabled(has_ratings)
+        self.rating_button.setEnabled(has_ratings and not hasattr(self,'session'))
         self.rating_button.setToolTip('Внести реальные оценки после просмотра/прослушивания' if has_ratings else 'В этой операции субъективные оценки не собираются')
         has_images=bool(result.get('images') or result.get('preview'))
+        self.result_tabs.setTabVisible(0,has_images)
         self.controller.view_mode.setEnabled(has_images)
         self.controller.single_source.setEnabled(has_images and self.controller.view_mode.currentIndex()==1)
         if result.get('images') or result.get('preview'):self.result_tabs.setCurrentIndex(0)
-        else:self.result_tabs.setCurrentIndex(2)
+        else:self.result_tabs.setCurrentIndex(2 if self.result_tabs.isTabVisible(2) else 3)
         if hasattr(self,'session') and 'dsis_rows' in result:
             self.log_table.clear()
             rows=result['dsis_rows']
@@ -465,6 +578,7 @@ class LabWorkspace(QWidget):
                 self.result_status.setText(
                     f'Работа завершена. Ответили {n} из {size}. Отчёт готов.' if n==size
                     else f'Пауза. Ответили {n} из {size}. Предварительный отчёт сохранён. Для продолжения нажмите «Провести всю работу».')
+            self.result_tabs.setTabVisible(self.result_tabs.indexOf(self.session),True)
             self.result_tabs.setCurrentWidget(self.session)
             self.scroll.verticalScrollBar().setValue(0)
         self.changed(mark_stale=False)
@@ -475,9 +589,17 @@ class LabWorkspace(QWidget):
         path=QFileDialog.getExistingDirectory(self,'Куда сохранять результаты',self.output.text())
         if path:self.output.setText(path)
 
+    def open_saved(self):
+        from .report_viewer import ReportDialog
+        window=ReportDialog(self.controller.lab,None,self.controller.report_config(),self)
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        window.show()
+        window.raise_()
+
     def open_file(self,item,*_):
         path=Path(item.data(0,Qt.ItemDataRole.UserRole))
         if path.suffix.lower() in ('.png','.bmp','.jpg','.jpeg'):
+            self.result_tabs.setTabVisible(0,True)
             self.controller.show_data({path.stem:io.read_image(path)});self.result_tabs.setCurrentIndex(0)
             self.controller.view_mode.setEnabled(True);self.controller.single_source.setEnabled(self.controller.view_mode.currentIndex()==1)
         else:QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
@@ -515,7 +637,20 @@ class LabWorkspace(QWidget):
         root=Path(self.last_result['folder']) if self.last_result else None
         if root:
             dlg=RatingEditor(root,self)
-            if dlg.files:dlg.exec()
+            if dlg.files:
+                dlg.exec()
+                if dlg.saved and self.last_result.get('report'):
+                    from . import reporting
+                    from .report_sources import load_context
+                    try:
+                        context=load_context(root,self.controller.lab)
+                        reporting.generate_report(root,context['config'],self.controller.lab,context)
+                        self.result_status.setText('Оценки сохранены. Отчёт обновлён.')
+                        window=getattr(self.controller,'report_window',None)
+                        if window and window.isVisible() and window.folder==root.resolve():
+                            window.refresh_preview()
+                    except Exception as exc:
+                        QMessageBox.warning(self,'Оценки сохранены, отчёт не обновлён',str(exc))
             else:self.validation.setText('В этом результате нет редактируемых оценок. Для DSIS используйте операцию показа наблюдателю.')
 
     def setup_operations(self):
