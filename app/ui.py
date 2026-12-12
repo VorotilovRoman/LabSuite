@@ -1115,9 +1115,7 @@ class TimedDSIS(QDialog):
         self.setWindowTitle('ITU-R BT.500-15 · DSIS, вариант I')
         self.setStyleSheet('QDialog { background: #808080; }')
         layout=QVBoxLayout(self)
-        self.hint=QLabel('DSIS, вариант I.\n'
-            'Эталон 10 с → серый экран 3 с → тест 10 с → голосование 11 с.\n'
-            '5 — незаметно · 4 — заметно, но не раздражает · 3 — слегка раздражает\n2 — раздражает · 1 — очень раздражает. После просмотра нажмите кнопку или цифру.')
+        self.hint=QLabel()
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet('background: #eeeeee; color: #141414; padding: 18px; font-size: 17px;')
@@ -1127,7 +1125,7 @@ class TimedDSIS(QDialog):
         layout.addWidget(self.canvas,1)
         self.buttons=QWidget();vote_row=QHBoxLayout(self.buttons)
         self.vote_buttons={}
-        labels={5:'5\nНезаметно',4:'4\nНе раздражает',3:'3\nСлегка раздражает',
+        labels={5:'5\nНезаметно',4:'4\nЗаметно, но\nне раздражает',3:'3\nСлегка раздражает',
                 2:'2\nРаздражает',1:'1\nОчень раздражает'}
         for grade in range(5,0,-1):
             button=QPushButton(labels[grade])
@@ -1143,10 +1141,9 @@ class TimedDSIS(QDialog):
         self.remaining=QLabel('');self.remaining.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.remaining.setStyleSheet('color: #121212; font-size: 18px;')
         layout.addWidget(self.remaining)
-        self.start_button=QPushButton('НАЧАТЬ ПОКАЗ')
-        self.start_button.setMinimumHeight(58)
-        self.start_button.clicked.connect(self.begin)
-        layout.addWidget(self.start_button)
+        self.hint.hide()
+        self.remaining.hide()
+        layout.setContentsMargins(0,0,0,0)
         self.skip_button=QPushButton('Завершить без оценки')
         self.skip_button.clicked.connect(self.reject);self.skip_button.hide()
         layout.addWidget(self.skip_button)
@@ -1169,8 +1166,14 @@ class TimedDSIS(QDialog):
         if pm is None:self.canvas.clear()
         else:self.canvas.setPixmap(pm.scaled(self.canvas.size(),Qt.AspectRatioMode.KeepAspectRatio,
                                             Qt.TransformationMode.SmoothTransformation))
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self.step==-1:
+            QTimer.singleShot(0,self,self.begin)
+
     def begin(self):
-        self.start_button.hide();self.hint.hide();self.layout().activate();self.step=0;self.advance()
+        if self.step!=-1:return
+        self.layout().activate();self.step=0;self.advance()
     def advance(self):
         if self.step==0:
             self.setStyleSheet('QDialog { background: #808080; }')
@@ -1184,8 +1187,8 @@ class TimedDSIS(QDialog):
         elif self.step==3:
             self.setStyleSheet('QDialog { background: #808080; }')
             self._picture(None)
-            self.hint.setText('Выберите оценку 1–5, нажав крупную кнопку ниже.')
-            self.hint.show();self.buttons.show()
+            self.hint.setText('Насколько мешали искажения второго изображения? Выберите один балл мышью или клавишей 1–5.')
+            self.hint.show();self.buttons.show();self.remaining.show()
             self.vote_started=time.monotonic()
             self.clock.start();self.timer.start(11000)
             self.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -1201,7 +1204,8 @@ class TimedDSIS(QDialog):
         self.step+=1
     def update_countdown(self):
         if self.step==4 and not self.expired:
-            self.remaining.setText(f'Время для оценки: {max(0.,11-(time.monotonic()-self.vote_started)):.1f} с')
+            label='Завершение через' if self.score is not None else 'Время для оценки'
+            self.remaining.setText(f'{label} {max(0.,11-(time.monotonic()-self.vote_started)):.1f} с')
     def vote(self,value):
         if self.step!=4 or self.score is not None:return
         self.score=int(value)
@@ -1216,6 +1220,9 @@ class TimedDSIS(QDialog):
             self.vote(int(event.key()-Qt.Key.Key_0));event.accept();return
         super().keyPressEvent(event)
     def reject(self):
+        if self.score is not None:
+            self.accept()
+            return
         self.timer.stop();self.clock.stop();super().reject()
     def accept(self):
         self.timer.stop();self.clock.stop();super().accept()

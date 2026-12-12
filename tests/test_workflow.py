@@ -148,6 +148,84 @@ class GuidedWorkflow(unittest.TestCase):
         self.assertFalse(page.ppt_button.isEnabled())
         self.assertEqual(page.log_table.topLevelItemCount(),0)
 
+    def test_dsis_defaults_and_custom_conditions(self):
+        p=self.page('ITU500')
+        self.assertEqual(p.operation.key,'present')
+        p.controller.reference.set(self.image)
+        cfg=p.configuration()
+        self.assertEqual(cfg['observer'],'Н1')
+        self.assertIn('40×40',cfg['origin'])
+        self.assertIn('image.bmp',cfg['origin'])
+        self.assertIn('%',cfg['display'])
+        self.assertIn('60 см',cfg['distance'])
+        self.assertTrue(p.run_button.isEnabled())
+        light=p.fields['lighting'].widget
+        self.assertGreater(light.count(),3)
+        light.setEditText('Настольная лампа')
+        self.assertEqual(p.configuration()['lighting'],'Настольная лампа')
+        p.controller.reference.set(self.second)
+        self.assertIn('second.bmp',p.configuration()['origin'])
+
+    def test_dsis_two_clicks_then_close_and_delete(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QMessageBox
+        from unittest.mock import patch
+        from app import lab_itu500
+        p=self.page('ITU500')
+        p.controller.reference.set(self.image)
+        steps=[]
+        def evaluate():
+            dialog=p.findChild(ui.TimedDSIS)
+            steps.append(dialog.step)
+            for _ in range(3):dialog.advance()
+            dialog.vote_buttons[4].click()
+            dialog.advance()
+        QTimer.singleShot(100,evaluate)
+        p.run_button.click()
+        self.wait(p)
+        self.assertEqual(steps,[1])
+        self.assertEqual(p.controller.observer.text(),'Н2')
+        self.assertTrue(p.log_table.isHidden())
+        first=p.session_folder
+        report=p.word_path
+        self.assertTrue(report.exists())
+        p.close_session.click()
+        self.assertTrue(report.exists())
+        self.assertFalse(p.controller.reference.path())
+        self.assertIsNone(p.last_result)
+        self.assertEqual(p.log_table.topLevelItemCount(),0)
+        self.assertEqual(p.controller.observer.text(),'Н1')
+        p.controller.reference.set(self.image)
+        self.assertNotEqual(first,p.session_folder)
+        p.select_operation('stats')
+        p.execute()
+        self.wait(p)
+        self.assertEqual(lab_itu500.journal(p.configuration()),[])
+        second=p.session_folder
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.No):
+            p.delete_session.click()
+        self.assertTrue(second.exists())
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
+             patch.object(QMessageBox,'warning') as warning, \
+             patch('app.dsis_session.QFile') as file:
+            p.delete_session.click()
+            warning.assert_not_called()
+            file.assert_called_once_with(str(second))
+            file.return_value.moveToTrash.assert_called_once()
+        self.assertNotEqual(second,p.session_folder)
+        self.assertTrue(report.exists())
+        self.assertTrue(self.image.exists())
+
+    def test_dsis_protect_unmanaged_folder(self):
+        from app import dsis_session
+        p=self.page('ITU500')
+        with self.assertRaises(ValueError):
+            dsis_session.remove_session(self.root,p.session_id,[])
+        dsis_session.ensure_session(p.session_folder,p.session_id)
+        with self.assertRaises(ValueError):
+            dsis_session.remove_session(p.session_folder,p.session_id,[p.session_folder/'input.png'])
+        self.assertTrue(self.image.exists())
+
     def test_dsis_timed_vote_is_final(self):
         dialog=ui.TimedDSIS(self.array,255-self.array)
         dialog.vote(5)

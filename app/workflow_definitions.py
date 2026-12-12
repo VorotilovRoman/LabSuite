@@ -1,5 +1,5 @@
 """Visible fields and exact configuration of each guided operation."""
-from PySide6.QtWidgets import QLineEdit,QComboBox,QPushButton,QCheckBox,QSpinBox
+from PySide6.QtWidgets import QComboBox,QPushButton,QCheckBox,QSpinBox
 from . import lab61,lab64,lab65,lab_ffmpeg,lab_audacity,lab_itu500,manual_ops
 from . import workflow_actions as actions
 from .workflow import numbers
@@ -174,11 +174,9 @@ def define_operations(w):
         f('radius','Радиус размытия',when=lambda:not v('tested') and v('distortion')=='Gaussian blur')
         f('quality','Качество JPEG, 1–100',when=lambda:not v('tested') and v('distortion')=='JPEG')
         f('observer','Код одногруппника (кроме автора)',True)
-        conditions=('origin','display','distance','lighting','deviations')
-        for key,label in zip(conditions,('Сцена и источник эталона','Монитор, разрешение и масштаб',
-                                        'Расстояние до экрана (с единицами)','Освещение',
-                                        'Обработка готового файла, отклонения и замечания')):
-            f(key,label,widget=QLineEdit(w))
+        from .dsis_session import add_conditions
+        conditions=add_conditions(w)
+        c.observer.setText('Н1')
         def common():
             cfg={'reference':v('reference'),**{k:v(k) for k in conditions}}
             if v('tested'):cfg['tested']=v('tested')
@@ -189,7 +187,7 @@ def define_operations(w):
         inputs=('reference','tested');params=('distortion','radius','quality')
         add('full','Подготовить презентацию и отчёт DSIS','Создаёт тестовую пару и презентацию, использует уже собранные голоса этой пары. Если голосов нет, отчёт остаётся подготовкой эксперимента. Затем выберите показ наблюдателю.',inputs,params+conditions,lab_itu500.run_all,common,'Эталон, тест, разность, PPTX, статистика и отчёт.')
         add('prepare','Только подготовить пару изображений','Создаёт изменённый файл или загружает явно выбранную тестовую версию.',inputs,params,lab_itu500.single,common,'Эталон, тест и разность для проверки перед показом.')
-        add('present','Провести показ одному наблюдателю','Введите уникальный код. Откроется полноэкранный DSIS: 10/3/10/11 секунд. Балл выставляет участник. Повторите минимум с тремя одногруппниками.',inputs+('observer',),params+conditions,'dsis',lambda:{**common(),'observer':v('observer')},'Реальный голос в общем журнале этой пары и обновлённый полный отчёт.')
+        add('present','Провести показ одному наблюдателю','Выберите эталон и нажмите «Начать показ». Смотрите исходное изображение, затем изменённое. После серого интервала и второго изображения нажмите один балл от 5 (незаметно) до 1 (сильно раздражает). Esc — отмена.',inputs+('observer',),params+conditions,'dsis',lambda:{**common(),'observer':v('observer')},'Реальный голос в общем журнале этой пары и обновлённый полный отчёт.')
         score=QComboBox();score.addItem('Выберите балл…')
         for grade,label in lab_itu500.SCALE.items():score.addItem(f'{grade} — {label}',grade)
         f('score','Фактическая оценка наблюдателя',widget=score)

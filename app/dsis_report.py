@@ -55,9 +55,13 @@ def report_data(root, fields, notes, escape):
     observation = (f'Встроенный показ — {n-data["перенесено"]}, из них поздних ответов — '
                    f'{data["голосов_вне_интервала"]}. Перенесено вручную — {data["перенесено"]} '
                    f'(время ответа не проверено). Пропущено некорректных или повторных записей — {data["исключено"]}.')
+    def supplied(key):
+        value = data['условия'].get(key, '')
+        return bool(value) and not value.endswith(('(ориентировочно)', '(предложено)'))
+
     fields.update(parameters=table(params), summary=status+'\n\n'+table(metrics),
                   checklist=status+'\n\n'+ '\n'.join(
-                      f'- [{"x" if data["условия"].get(k) else " "}] {label}'
+                      f'- [{"x" if supplied(k) else " "}] {label}'
                       for k,label in CONDITIONS.items() if k!='deviations'))
     for key, value in [('hypothesis', 'При заметном ухудшении ожидаются оценки ниже 5.'),
                        ('conclusions', result), ('observations', observation),
