@@ -1358,8 +1358,10 @@ class MainWindow(QMainWindow):
         panel=QWidget();column=QVBoxLayout(panel)
         profile=QHBoxLayout();column.addLayout(profile)
         settings=QSettings('StudyTools','LabSuite_61_64_65')
+        self.profile_fields={}
         for key,label in [('student_name','ФИО студента'),('student_group','Группа'),('brigade','Бригада')]:
             edit=QLineEdit(str(settings.value('report/'+key,'')))
+            self.profile_fields[key]=edit
             edit.setToolTip('Используется при следующем формировании или обновлении отчёта; на вычисления не влияет.')
             edit.setPlaceholderText({'student_name':'ФИО для титульного листа','student_group':'Номер группы','brigade':'Необязательно'}[key])
             edit.textChanged.connect(lambda value,k=key:settings.setValue('report/'+k,value))

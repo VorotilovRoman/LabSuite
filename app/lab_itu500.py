@@ -165,18 +165,29 @@ def statistics_only(config,progress=lambda s:None,cancel=lambda:False):
              'стандартное_отклонение':stats['S'] if stats else None}}
 
 
+def prepare_deck(output,ref,test,reuse=False):
+    from .presentation import export_dsis
+    io.write_image(output/'01_эталон.png',ref)
+    io.write_image(output/'02_тест.png',test)
+    deck=output/'DSIS_I.pptx'
+    if not (reuse and deck.is_file()):
+        temp=output/'DSIS_I.tmp'
+        try:
+            export_dsis(output/'01_эталон.png',output/'02_тест.png',temp)
+            temp.replace(deck)
+        finally:
+            temp.unlink(missing_ok=True)
+    return deck
+
+
 def run_all(config,progress=lambda s:None,cancel=lambda:False):
     if cancel():raise InterruptedError('Остановлено')
     ref,test,mode=stimuli(config)
     test_id=pair_id(ref,test)
+    if config.get('shown_pair',test_id)!=test_id:
+        raise ValueError('Пара изменилась. Для отчёта восстановите файлы, использованные при показе.')
     output=io.ensure(root_dir(config)/'полный отчет'/test_id)
-    io.write_image(output/'01_эталон.png',ref)
-    io.write_image(output/'02_тест.png',test)
-    from .presentation import export_dsis
-    # During voting PowerPoint can hold an exclusive lock on the current deck.
-    deck=output/'DSIS_I.pptx'
-    if not (config.get('observer') and deck.is_file()):
-        export_dsis(output/'01_эталон.png',output/'02_тест.png',deck)
+    prepare_deck(output,ref,test,reuse=bool(config.get('observer') or config.get('cycle_size')))
     diff=np.abs(ref.astype(np.int16)-test.astype(np.int16)).astype(np.uint8)
     amplified=np.minimum(255,diff.astype(np.float64)*4).astype(np.uint8)
     io.write_image(output/'03_разность_увеличена_x4.png',amplified)
@@ -207,6 +218,7 @@ def run_all(config,progress=lambda s:None,cancel=lambda:False):
     if not valid:ax.text(.5,.8,'Оценки ещё не собраны',transform=ax.transAxes,ha='center')
     fig.tight_layout();fig.savefig(output/'гистограмма_оценок.png',dpi=180);plt.close(fig)
     io.write_json(output/'условия_и_статистика.json',{
+        'по_списку':config.get('cycle_size'),
         'перенесено':manual,'исключено':excluded,
         'эталон':Path(config['reference']).name,'тест':Path(config['tested']).name if config.get('tested') else '02_тест.png',
         'условия':{key:config.get(key,'') for key in ('origin','display','distance','lighting','deviations')},
@@ -232,7 +244,7 @@ def run_all(config,progress=lambda s:None,cancel=lambda:False):
                          '95% CI (Student t, справочно при малом N): '+str(stats['ДИ95_Student_t'])])
     else:protocol.append('Эксперимент ещё не проведён; оценки и итоговый вывод не заполнены.')
     io.write_text(output/'ПРОТОКОЛ_ОТЧЕТА.txt','\n'.join(protocol))
-    return {'folder':str(output),'dsis_rows':rows,'pair':test_id,'metrics':{'наблюдателей':len(valid),'среднее_DSIS':stats['среднее'] if stats else None,
+    return {'folder':str(output),'cycle_size':config.get('cycle_size'),'dsis_rows':rows,'pair':test_id,'metrics':{'наблюдателей':len(valid),'среднее_DSIS':stats['среднее'] if stats else None,
              'PSNR_объективный':psnr(ref,test)},
              'images':{'Эталон':ref,'Тест':test,'Разность ×4':amplified,'Гистограмма':io.read_image(output/'гистограмма_оценок.png')},
              'preview':str(comp)}

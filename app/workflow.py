@@ -58,6 +58,11 @@ class LabWorkspace(QWidget):
         layout.addLayout(header)
         if controller.lab=='ITU500':
             self.session_id=str(controller.settings.value(dsis_session.SESSION_KEY,uuid4().hex))
+            from . import dsis_cycle
+            self.run_cycle=QPushButton('Провести всю работу')
+            self.run_cycle.setObjectName('primaryRun')
+            self.run_cycle.clicked.connect(lambda:dsis_cycle.run(self))
+            header.addWidget(self.run_cycle)
             self.close_session=QPushButton('Закрыть и начать заново')
             self.close_session.setToolTip('Оставить файлы на диске и очистить форму')
             self.close_session.clicked.connect(lambda:dsis_session.finish(self))
@@ -394,6 +399,7 @@ class LabWorkspace(QWidget):
         if hasattr(self,"session"):
             self.session.setEnabled(not busy)
             self.edit_conditions.setEnabled(not busy)
+            self.run_cycle.setEnabled(not busy)
             self.close_session.setEnabled(not busy)
             self.delete_session.setEnabled(not busy and self.session_folder.exists())
             if busy:self.word_button.setEnabled(False)
@@ -454,6 +460,11 @@ class LabWorkspace(QWidget):
                 self.controller.observer.blockSignals(True)
                 self.controller.observer.setText(next_code)
                 self.controller.observer.blockSignals(False)
+            if result.get('cycle_size'):
+                size=result['cycle_size']
+                self.result_status.setText(
+                    f'Работа завершена. Ответили {n} из {size}. Отчёт готов.' if n==size
+                    else f'Пауза. Ответили {n} из {size}. Предварительный отчёт сохранён. Для продолжения нажмите «Провести всю работу».')
             self.result_tabs.setCurrentWidget(self.session)
             self.scroll.verticalScrollBar().setValue(0)
         self.changed(mark_stale=False)
